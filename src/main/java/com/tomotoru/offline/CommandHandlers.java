@@ -320,6 +320,93 @@ public final class CommandHandlers {
         return new JSONArray().put(0).put(1).put(2).put(3);
     }
 
+    private static JSONObject panelMission(JSONObject ud, int panelId, int missionId) {
+        JSONArray panels = ud.optJSONArray("panel_missions");
+        if (panels == null) return null;
+        for (int i = 0; i < panels.length(); i++) {
+            JSONObject panel = panels.optJSONObject(i);
+            if (panel == null || panel.optInt("id", -1) != panelId) continue;
+            JSONArray missions = panel.optJSONArray("missions");
+            if (missions == null) return null;
+            for (int j = 0; j < missions.length(); j++) {
+                JSONObject mission = missions.optJSONObject(j);
+                if (mission != null && mission.optInt("id", -1) == missionId) return mission;
+            }
+        }
+        return null;
+    }
+
+    private static void updatePanel101Completion(JSONObject ud, JSONObject mission)
+            throws JSONException {
+        if (mission == null) return;
+        int id = mission.optInt("id", -1);
+        int required = id == 20 ? 100 : (id == 30 || id == 40 ? 1 : -1);
+        if (!mission.optBoolean("cleared") && required > 0
+                && mission.optInt("progress", 0) >= required) mission.put("cleared", true);
+        JSONArray panels = ud.optJSONArray("panel_missions");
+        if (panels == null) return;
+        for (int i = 0; i < panels.length(); i++) {
+            JSONObject panel = panels.optJSONObject(i);
+            if (panel == null || panel.optInt("id", -1) != 101) continue;
+            JSONArray missions = panel.optJSONArray("missions");
+            if (missions == null || missions.length() == 0) return;
+            for (int j = 0; j < missions.length(); j++) {
+                JSONObject item = missions.optJSONObject(j);
+                if (item == null || !item.optBoolean("cleared")) return;
+            }
+            panel.put("all_cleared", true);
+        }
+    }
+
+    private static boolean hasFurniturePlaced(JSONObject ud, int furnitureId) {
+        JSONArray furnitures = ud.optJSONArray("furnitures");
+        JSONArray edits = ud.optJSONArray("room_edits");
+        if (furnitures == null || edits == null) return false;
+        for (int i = 0; i < edits.length(); i++) {
+            JSONObject room = edits.optJSONObject(i);
+            JSONArray layouts = room != null ? room.optJSONArray("layouts") : null;
+            if (layouts == null) continue;
+            for (int j = 0; j < layouts.length(); j++) {
+                JSONArray layout = layouts.optJSONArray(j);
+                if (layout == null || layout.length() == 0) continue;
+                int furnitureUid = layout.optInt(0, -1);
+                for (int k = 0; k < furnitures.length(); k++) {
+                    JSONObject furniture = furnitures.optJSONObject(k);
+                    if (furniture != null && furniture.optInt("uid", -1) == furnitureUid
+                            && furniture.optInt("furniture_id", -1) == furnitureId) return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static void addPanel102(JSONObject ud) throws JSONException {
+        JSONArray panels = ud.optJSONArray("panel_missions");
+        if (panels == null) { panels = new JSONArray(); ud.put("panel_missions", panels); }
+        for (int i = 0; i < panels.length(); i++) {
+            JSONObject panel = panels.optJSONObject(i);
+            if (panel != null && panel.optInt("id", -1) == 102) return;
+        }
+        JSONObject panel = new JSONObject();
+        panel.put("id", 102);
+        JSONArray missions = new JSONArray();
+        int[] ids = {110, 120, 130, 140, 150, 160, 170, 180, 190};
+        for (int id : ids) {
+            JSONObject mission = new JSONObject();
+            mission.put("id", id);
+            mission.put("progress", 0);
+            mission.put("cleared", false);
+            mission.put("set_piece", false);
+            missions.put(mission);
+        }
+        panel.put("missions", missions);
+        panel.put("all_cleared", false);
+        panel.put("clear_date", -1);
+        panel.put("received_reward", false);
+        panel.put("prev_mid_list", new JSONArray().put(101));
+        panels.put(panel);
+    }
+
     private static void removeProduction(JSONArray list, int uid) throws JSONException {
         JSONArray remaining = new JSONArray();
         for (int i = 0; i < list.length(); i++) {
@@ -903,6 +990,17 @@ public final class CommandHandlers {
                 entry.put("tapped_num", 0);
                 entry.put("reward_states", productionRewardStates().toString());
                 list.put(entry);
+                int furnitureId = furniture.optInt("furniture_id", -1);
+                if (furnitureId == 907 || furnitureId == 10007 || furnitureId == 3607
+                        || furnitureId == 10107 || furnitureId == 6606 || furnitureId == 10806
+                        || furnitureId == 7006 || furnitureId == 11206 || furnitureId == 7106) {
+                    JSONObject mission = panelMission(ud, 101, 10);
+                    if (mission != null && !mission.optBoolean("cleared")) {
+                        mission.put("progress", Math.max(1, mission.optInt("progress", 0)));
+                        mission.put("cleared", true);
+                        updatePanel101Completion(ud, mission);
+                    }
+                }
                 store.save(uid, ud);
                 JSONObject resp = makeResponse(cmd);
                 resp.put("start_time", now);
@@ -1129,6 +1227,11 @@ public final class CommandHandlers {
             case MAIN_CMD_COMUNICATION_TAP: {
                 JSONObject ud = UserData.loadOrCreateUser(store, uid, debug).userData;
                 addGm(ud, 20);
+                JSONObject taps = panelMission(ud, 101, 20);
+                if (taps != null && !taps.optBoolean("cleared")) {
+                    taps.put("progress", Math.min(100, taps.optInt("progress", 0) + 1));
+                    updatePanel101Completion(ud, taps);
+                }
                 store.save(uid, ud);
                 JSONObject resp = makeResponse(MAIN_CMD_COMUNICATION_TAP);
                 resp.put("add_gm", 20);
@@ -1142,21 +1245,27 @@ public final class CommandHandlers {
                 store.save(uid, ud);
                 return makeResponse(MAIN_CMD_ADD_POOL_HAPINESS);
             }
-            case MAIN_CMD_PANELMISSION_SELECT:
-                if (params instanceof JSONObject) {
-                    JSONObject obj = (JSONObject) params;
-                    JSONObject ud = UserData.loadOrCreateUser(store, uid, debug).userData;
-                    int roomIndex = obj.optInt("room_index", 0);
-                    JSONArray edits = ud.optJSONArray("room_edits");
-                    if (edits != null && roomIndex >= 0 && roomIndex < edits.length()) {
-                        JSONObject edit = edits.optJSONObject(roomIndex);
-                        if (edit != null) {
-                            edit.put("panel_mission_id", obj.optInt("panel_mission_id", -1));
-                            store.save(uid, ud);
-                        }
+            case MAIN_CMD_PANELMISSION_SELECT: {
+                JSONObject obj = params instanceof JSONObject ? (JSONObject) params : new JSONObject();
+                JSONObject ud = UserData.loadOrCreateUser(store, uid, debug).userData;
+                int panelId = obj.optInt("panel_mission_id", -1);
+                JSONArray panels = ud.optJSONArray("panel_missions");
+                boolean unlocked = false;
+                if (panels != null) for (int i = 0; i < panels.length(); i++) {
+                    JSONObject panel = panels.optJSONObject(i);
+                    if (panel != null && panel.optInt("id", -1) == panelId
+                            && !panel.optBoolean("received_reward")) unlocked = true;
+                }
+                JSONArray edits = ud.optJSONArray("room_edits");
+                if (unlocked && edits != null) {
+                    for (int i = 0; i < edits.length(); i++) {
+                        JSONObject edit = edits.optJSONObject(i);
+                        if (edit != null) edit.put("panel_mission_id", panelId);
                     }
+                    store.save(uid, ud);
                 }
                 return makeResponse(cmd);
+            }
             case MAIN_CMD_PANELMISSION_SEND_PROGRESS:
             case MAIN_CMD_PANELMISSION_SETPIECE: {
                 JSONObject ud = UserData.loadOrCreateUser(store, uid, debug).userData;
@@ -1178,12 +1287,19 @@ public final class CommandHandlers {
                                 JSONObject mission = missions.optJSONObject(k);
                                 if (mission == null || mission.optInt("id", -1) != missionId) continue;
                                 if (cmd == MAIN_CMD_PANELMISSION_SETPIECE) {
-                                    mission.put("set_piece", true);
-                                } else if (progresses != null && j < progresses.length()) {
-                                    mission.put("progress", Math.max(mission.optInt("progress", 0),
-                                            progresses.optInt(j, 0)));
+                                    if (mission.optBoolean("cleared") && !mission.optBoolean("set_piece")) {
+                                        mission.put("set_piece", true);
+                                        changed = true;
+                                    }
+                                } else if (panel.optInt("id", -1) == 101 && !mission.optBoolean("cleared")) {
+                                    int furnitureId = missionId == 30 ? 8407 : missionId == 40 ? 8402 : -1;
+                                    if (furnitureId > 0 && hasFurniturePlaced(ud, furnitureId)) {
+                                        mission.put("progress", 1);
+                                        mission.put("cleared", true);
+                                        updatePanel101Completion(ud, mission);
+                                        changed = true;
+                                    }
                                 }
-                                changed = true;
                                 break;
                             }
                         }
@@ -1195,13 +1311,56 @@ public final class CommandHandlers {
 
             case MAIN_CMD_PANELMISSION_SHOWEDEVENT: {
                 JSONObject resp = makeResponse(MAIN_CMD_PANELMISSION_SHOWEDEVENT);
-                resp.put("clear_date", UserData.gameServerTime());
+                JSONObject obj = params instanceof JSONObject ? (JSONObject) params : new JSONObject();
+                JSONObject ud = UserData.loadOrCreateUser(store, uid, debug).userData;
+                int panelId = obj.optInt("panel_mission_id", -1);
+                JSONArray panels = ud.optJSONArray("panel_missions");
+                long clearDate = -1;
+                if (panels != null) for (int i = 0; i < panels.length(); i++) {
+                    JSONObject panel = panels.optJSONObject(i);
+                    if (panel == null || panel.optInt("id", -1) != panelId) continue;
+                    if (panel.optBoolean("all_cleared")) {
+                        clearDate = panel.optLong("clear_date", -1);
+                        if (clearDate < 0) { clearDate = UserData.gameServerTime(); panel.put("clear_date", clearDate); store.save(uid, ud); }
+                    }
+                }
+                resp.put("clear_date", clearDate);
                 return resp;
             }
             case MAIN_CMD_PANELMISSION_RECEIVE_REWARD: {
+                JSONObject obj = params instanceof JSONObject ? (JSONObject) params : new JSONObject();
+                JSONObject ud = UserData.loadOrCreateUser(store, uid, debug).userData;
+                int panelId = obj.optInt("panel_mission_id", -1);
+                JSONArray panels = ud.optJSONArray("panel_missions");
+                JSONObject panel = null;
+                if (panels != null) for (int i = 0; i < panels.length(); i++) {
+                    JSONObject candidate = panels.optJSONObject(i);
+                    if (candidate != null && candidate.optInt("id", -1) == panelId) panel = candidate;
+                }
+                if (panel == null || !panel.optBoolean("all_cleared")) {
+                    return makeResponse(MAIN_CMD_PANELMISSION_RECEIVE_REWARD, -1);
+                }
+                int nextId = panelId == 101 ? 102 : panelId;
+                JSONArray newIds = new JSONArray();
+                if (!panel.optBoolean("received_reward")) {
+                    panel.put("received_reward", true);
+                    if (panel.optLong("clear_date", -1) < 0) panel.put("clear_date", UserData.gameServerTime());
+                    if (panelId == 101) {
+                        int before = panels.length();
+                        addPanel102(ud);
+                        if (panels.length() > before) newIds.put(102);
+                    }
+                    JSONArray edits = ud.optJSONArray("room_edits");
+                    if (panelId == 101 && edits != null) for (int i = 0; i < edits.length(); i++) {
+                        JSONObject edit = edits.optJSONObject(i);
+                        if (edit != null) edit.put("panel_mission_id", 102);
+                    }
+                    store.save(uid, ud);
+                }
                 JSONObject resp = makeResponse(MAIN_CMD_PANELMISSION_RECEIVE_REWARD);
-                resp.put("new_panel_mission_ids", "[]");
-                resp.put("set_panel_mission_id", -1);
+                resp.put("reward", "[]");
+                resp.put("new_panel_mission_ids", newIds.toString());
+                resp.put("set_panel_mission_id", nextId);
                 return resp;
             }
             case MAIN_CMD_SELECT_REPLYKEY: {
