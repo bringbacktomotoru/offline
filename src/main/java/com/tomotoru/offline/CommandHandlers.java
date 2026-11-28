@@ -1192,21 +1192,30 @@ public final class CommandHandlers {
             case MAIN_CMD_SELL_FURNITURE: {
                 JSONObject ud = UserData.loadOrCreateUser(store, uid, debug).userData;
                 int targetUid = extractIntParam(params, "uid", -1);
-                if (targetUid >= 0) {
-                    JSONArray oldArr = ud.optJSONArray("furnitures");
-                    JSONArray newArr = new JSONArray();
-                    if (oldArr != null) {
-                        for (int i = 0; i < oldArr.length(); i++) {
-                            JSONObject f = oldArr.optJSONObject(i);
-                            if (f != null && f.optInt("uid", -1) != targetUid) {
-                                newArr.put(f);
-                            }
+                JSONArray oldArr = ud.optJSONArray("furnitures");
+                JSONObject target = null;
+                if (oldArr != null) {
+                    for (int i = 0; i < oldArr.length(); i++) {
+                        JSONObject f = oldArr.optJSONObject(i);
+                        if (f != null && f.optInt("uid", -1) == targetUid) {
+                            target = f;
+                            break;
                         }
                     }
-                    ud.put("furnitures", newArr);
-                    addGm(ud, 100);
-                    store.save(uid, ud);
                 }
+                Integer sellPrice = target == null ? null
+                        : ShopCatalog.sellPrice(target.optInt("furniture_id", -1));
+                if (target == null || sellPrice == null) {
+                    return makeResponse(MAIN_CMD_SELL_FURNITURE, -1);
+                }
+                JSONArray remaining = new JSONArray();
+                for (int i = 0; i < oldArr.length(); i++) {
+                    JSONObject f = oldArr.optJSONObject(i);
+                    if (f != null && f.optInt("uid", -1) != targetUid) remaining.put(f);
+                }
+                ud.put("furnitures", remaining);
+                addGm(ud, sellPrice);
+                store.save(uid, ud);
                 return makeResponse(MAIN_CMD_SELL_FURNITURE);
             }
             case MAIN_CMD_SELL_ROOM:
@@ -1214,27 +1223,67 @@ public final class CommandHandlers {
 
             case MAIN_CMD_SHOP_BUY: {
                 JSONObject ud = UserData.loadOrCreateUser(store, uid, debug).userData;
-                int rewardUid = allocUid(ud);
-                if (params instanceof JSONObject) {
-                    JSONObject obj = (JSONObject) params;
-                    Object sidObj = obj.has("shop_id") ? obj.opt("shop_id") : obj.opt("id");
-                    if (sidObj != null && sidObj != JSONObject.NULL) {
-                        JSONObject records = ud.optJSONObject("purchase_records");
-                        if (records == null) {
-                            records = new JSONObject();
-                            ud.put("purchase_records", records);
+                int shopId = extractIntParam(params, "shop_id",
+                        extractIntParam(params, "id", -1));
+                ShopCatalog.Setting setting = ShopCatalog.shop(shopId);
+                JSONObject records = ud.optJSONObject("purchase_records");
+                int purchased = records == null ? 0 : records.optInt(String.valueOf(shopId), 0);
+                JSONObject invalid = makeResponse(MAIN_CMD_SHOP_BUY, -1);
+                invalid.put("reward0", JSONObject.NULL);
+                invalid.put("reward1", JSONObject.NULL);
+                if (setting == null || setting.priceType == 2 || setting.price < 0
+                        || ud.optInt("gmoney", 0) < setting.price
+                        || (setting.limit >= 0 && purchased >= setting.limit)) return invalid;
+                if (setting.type == 2 && findCostume(ud, setting.itemId) != null) return invalid;
+                JSONObject character = null;
+                if (setting.type == 6) {
+                    JSONArray characters = ud.optJSONArray("characters");
+                    if (characters != null) {
+                        for (int i = 0; i < characters.length(); i++) {
+                            JSONObject candidate = characters.optJSONObject(i);
+                            if (candidate != null && candidate.optInt("id", -1) == setting.targetId) {
+                                character = candidate;
+                                break;
+                            }
                         }
-                        String key = String.valueOf(sidObj);
-                        records.put(key, records.optInt(key, 0) + 1);
-                        store.save(uid, ud);
                     }
+                    if (character == null || character.optJSONArray("motions") == null) return invalid;
                 }
+                // Catalog types 3 and 7 need unsupported legacy reward state; never charge for them.
+                addGm(ud, -setting.price);
+                int rewardUid = allocUid(ud);
+                if (setting.type == 1) {
+                    JSONArray furnitures = ud.optJSONArray("furnitures");
+                    if (furnitures == null) { furnitures = new JSONArray(); ud.put("furnitures", furnitures); }
+                    JSONObject furniture = new JSONObject();
+                    furniture.put("furniture_id", setting.itemId);
+                    furniture.put("uid", rewardUid);
+                    furniture.put("exp", 0);
+                    furniture.put("level", 1);
+                    furniture.put("current_view_index", 0);
+                    furniture.put("product_type", 0);
+                    furniture.put("room_id", setting.roomId > 0 ? setting.roomId : 1);
+                    furnitures.put(furniture);
+                } else if (setting.type == 2) {
+                    ensureCostume(ud, setting.itemId);
+                } else if (setting.type == 6) {
+                    JSONArray motions = character.getJSONArray("motions");
+                    boolean found = false;
+                    for (int i = 0; i < motions.length(); i++) {
+                        if (motions.optInt(i, -1) == setting.itemId) found = true;
+                    }
+                    if (!found) motions.put(setting.itemId);
+                }
+                if (records == null) { records = new JSONObject(); ud.put("purchase_records", records); }
+                records.put(String.valueOf(shopId), purchased + 1);
+                store.save(uid, ud);
                 JSONArray r0 = new JSONArray();
                 r0.put(rewardUid);
+                r0.put(setting.type == 1 ? 5 : setting.type == 2 ? 4 : 9);
+                r0.put(setting.itemId);
+                r0.put(setting.amount);
+                r0.put(setting.targetId);
                 r0.put(1);
-                r0.put(109001);
-                r0.put(1);
-                r0.put(0);
                 JSONObject resp = makeResponse(MAIN_CMD_SHOP_BUY);
                 resp.put("reward0", r0.toString());
                 resp.put("reward1", JSONObject.NULL);
