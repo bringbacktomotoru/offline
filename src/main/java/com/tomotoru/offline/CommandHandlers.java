@@ -198,6 +198,83 @@ public final class CommandHandlers {
         return arr.toString();
     }
 
+    private static JSONArray productionList(JSONObject ud) throws JSONException {
+        JSONArray list = ud.optJSONArray("production_list");
+        if (list == null) {
+            list = new JSONArray();
+            ud.put("production_list", list);
+        }
+        return list;
+    }
+
+    private static JSONObject findProduction(JSONArray list, int uid) {
+        for (int i = 0; i < list.length(); i++) {
+            JSONObject entry = list.optJSONObject(i);
+            if (entry != null && entry.optInt("uid", -1) == uid) return entry;
+        }
+        return null;
+    }
+
+    private static int productUid(Object params) {
+        return extractIntParam(params, "uid", -1);
+    }
+
+    // production_id values copied from the preserved furnitures.conf.sq catalog.
+    private static final String FURNITURE_PRODUCTION_IDS =
+            "101:1,104:4,105:2,107:1,109:3,7801:1,7804:4,7805:2,7807:3,7809:2,"
+            + "1801:1,1804:4,7904:4,5204:4,8001:1,8004:4,8005:2,8009:3,8007:1,"
+            + "5304:4,5305:2,5307:3,5309:3,8104:4,5401:1,5404:4,5405:2,5407:1,"
+            + "5409:1,8201:1,8204:4,8205:2,8207:1,8209:1,5504:4,5505:2,5507:3,"
+            + "5509:1,8304:4,801:1,803:1,807:4,809:1,8401:1,8403:1,8407:4,"
+            + "1901:1,1907:3,1909:1,8507:4,5601:1,5603:1,5607:4,5609:1,8603:1,"
+            + "8607:4,5701:1,5707:4,5709:1,8701:1,8707:4,5801:1,5807:4,5809:1,"
+            + "8807:4,5901:1,5907:4,5909:1,8901:1,8907:4,905:1,906:2,907:1,"
+            + "908:3,909:2,10006:2,10007:1,10008:3,10009:2,3605:1,3606:2,3607:1,"
+            + "3608:3,3609:2,10106:2,10107:3,10108:3,10109:2,4405:1,4406:2,4409:2,"
+            + "9606:2,9609:2,4505:1,4506:2,4509:2,9706:2,9709:2,4605:1,4606:2,"
+            + "4609:2,9806:2,9809:2,4705:1,4706:2,4709:2,9906:2,9909:2,6605:2,"
+            + "6606:1,6607:1,10801:1,10805:2,10806:2,6705:2,6707:1,10901:1,6807:1,"
+            + "6907:1,7005:2,7006:2,7007:1,11201:1,11205:2,11206:2,7105:2,7106:2,"
+            + "7107:1,602:1,11402:1,3702:1,11502:1,4802:1,11602:1,4902:1,11702:1,"
+            + "5002:1,11802:1,5102:1,11902:1,6001:1,6002:1,6003:2,6006:4,10201:1,"
+            + "10202:1,6102:1,6103:1,10302:1,6202:1,6203:1,10402:1,6301:1,6302:1,"
+            + "6303:1,10502:1,6402:1,6403:1,10602:1,6502:1,6503:1,10702:1,7706:1,"
+            + "14106:1,14206:1,14306:1,14406:1,14506:1,1308:1,1501:1,1504:3,1507:4,"
+            + "1508:3,9001:1,9004:3,9007:4,9008:3,3801:1,3807:4,3808:1,9101:1,"
+            + "9104:3,9107:4,9108:1,4007:4,9204:3,9207:4,4107:4,9304:3,9307:4,"
+            + "4201:1,4207:4,4208:1,9401:1,9404:3,9407:4,9408:3,4307:4,9504:3,"
+            + "9507:4,1605:1,12005:1,12105:1,12205:1,12305:1,12405:1,2001:3,2003:3,"
+            + "13601:1,13701:1,13801:1,13901:1,14001:1";
+
+    private static int productionSettingId(int furnitureId) {
+        String needle = "," + furnitureId + ":";
+        int at = ("," + FURNITURE_PRODUCTION_IDS).indexOf(needle);
+        if (at < 0) return -1;
+        int valueStart = at + needle.length() - 1;
+        int end = FURNITURE_PRODUCTION_IDS.indexOf(',', valueStart);
+        if (end < 0) end = FURNITURE_PRODUCTION_IDS.length();
+        return Integer.parseInt(FURNITURE_PRODUCTION_IDS.substring(valueStart, end));
+    }
+
+    private static int productTime(int settingId) {
+        // furniture_item_productions.conf.sq defines 300 seconds for all four IDs.
+        return settingId >= 1 && settingId <= 4 ? 300 : -1;
+    }
+
+    private static JSONArray productionRewardStates() {
+        return new JSONArray().put(0).put(1).put(2).put(3);
+    }
+
+    private static void removeProduction(JSONArray list, int uid) throws JSONException {
+        JSONArray remaining = new JSONArray();
+        for (int i = 0; i < list.length(); i++) {
+            JSONObject entry = list.optJSONObject(i);
+            if (entry != null && entry.optInt("uid", -1) != uid) remaining.put(entry);
+        }
+        for (int i = list.length() - 1; i >= 0; i--) list.remove(i);
+        for (int i = 0; i < remaining.length(); i++) list.put(remaining.get(i));
+    }
+
     public static JSONObject handleEntrance(JsonStore store, JSONObject params, boolean debug)
             throws JSONException {
         int cmd = params.optInt("cmd", 0);
@@ -511,19 +588,86 @@ public final class CommandHandlers {
                 return makeResponse(cmd);
 
             case MAIN_CMD_PRODUCT_UPDATE: {
+                JSONObject ud = UserData.loadOrCreateUser(store, uid, debug).userData;
+                JSONArray list = productionList(ud);
+                long now = UserData.gameServerTime();
+                boolean changed = false;
+                for (int i = 0; i < list.length(); i++) {
+                    JSONObject entry = list.optJSONObject(i);
+                    if (entry != null && entry.optInt("state", 2) == 2
+                            && now >= entry.optLong("start_time", 0L)
+                                    + entry.optLong("product_time", 300L)) {
+                        entry.put("state", 3);
+                        changed = true;
+                    }
+                }
+                if (changed) store.save(uid, ud);
                 JSONObject resp = makeResponse(MAIN_CMD_PRODUCT_UPDATE);
-                resp.put("production_list", new JSONArray());
+                resp.put("production_list", list);
                 return resp;
             }
-            case MAIN_CMD_PRODUCT_START:
-            case MAIN_CMD_PRODUCT_LEVELUP_START: {
+            case MAIN_CMD_PRODUCT_START: {
+                JSONObject ud = UserData.loadOrCreateUser(store, uid, debug).userData;
+                JSONObject obj = params instanceof JSONObject ? (JSONObject) params : new JSONObject();
+                int furnitureUid = productUid(params);
+                JSONArray list = productionList(ud);
+                JSONObject existing = findProduction(list, furnitureUid);
+                JSONObject furniture = null;
+                JSONArray furnitures = ud.optJSONArray("furnitures");
+                if (furnitures != null) {
+                    for (int i = 0; i < furnitures.length(); i++) {
+                        JSONObject f = furnitures.optJSONObject(i);
+                        if (f != null && f.optInt("uid", -1) == furnitureUid) {
+                            furniture = f;
+                            break;
+                        }
+                    }
+                }
+                int productionId = furniture != null
+                        ? productionSettingId(furniture.optInt("furniture_id", -1)) : -1;
+                int duration = productTime(productionId);
+                if (existing != null || furniture == null || duration < 0) {
+                    return makeResponse(MAIN_CMD_PRODUCT_START, -1);
+                }
+                JSONArray costumes = obj.optJSONArray("costumeIds");
+                long now = UserData.gameServerTime();
+                JSONObject entry = new JSONObject();
+                entry.put("uid", furnitureUid);
+                entry.put("type", 1);
+                entry.put("id", productionId);
+                entry.put("costume_id_list", costumes != null ? costumes.toString() : "[]");
+                entry.put("room_index", obj.optInt("roomIndex", 0));
+                entry.put("state", 2);
+                entry.put("start_time", now);
+                entry.put("product_time", duration);
+                entry.put("tap_nums", productionId == 1 ? "[30]"
+                        : productionId == 2 ? "[20,20]" : "[15,15,15]");
+                entry.put("wait_taps", productionId == 1 ? "[10]"
+                        : productionId == 2 ? "[10,20]"
+                        : productionId == 3 ? "[10,25,40]" : "[20,40,60]");
+                entry.put("limit_tap_time", 290);
+                entry.put("receive_timeout", 36000);
+                entry.put("tapped_num", 0);
+                entry.put("reward_states", productionRewardStates().toString());
+                list.put(entry);
+                store.save(uid, ud);
                 JSONObject resp = makeResponse(cmd);
-                resp.put("start_time", UserData.gameServerTime());
-                resp.put("product_time", 60);
-                resp.put("reward_states", "[0]");
+                resp.put("start_time", now);
+                resp.put("product_time", duration);
+                resp.put("reward_states", productionRewardStates().toString());
                 return resp;
             }
             case MAIN_CMD_PRODUCT_COMPLETE: {
+                JSONObject ud = UserData.loadOrCreateUser(store, uid, debug).userData;
+                JSONArray list = productionList(ud);
+                int productUid = productUid(params);
+                JSONObject entry = findProduction(list, productUid);
+                if (entry == null || UserData.gameServerTime() <
+                        entry.optLong("start_time", 0L) + entry.optLong("product_time", 300L)) {
+                    return makeResponse(MAIN_CMD_PRODUCT_COMPLETE, -1);
+                }
+                removeProduction(list, productUid);
+                store.save(uid, ud);
                 JSONObject resp = makeResponse(MAIN_CMD_PRODUCT_COMPLETE);
                 resp.put("reward", new JSONArray());
                 return resp;
@@ -531,13 +675,58 @@ public final class CommandHandlers {
             case MAIN_CMD_PRODUCT_LEVELUP_COMPLETE:
             case MAIN_CMD_PRODUCT_SHORTEN:
             case MAIN_CMD_PRODUCT_DELIVER_COMPLETE:
-            case MAIN_CMD_PRODUCT_FINISH:
                 return makeResponse(cmd);
+            case MAIN_CMD_PRODUCT_FINISH: {
+                JSONObject ud = UserData.loadOrCreateUser(store, uid, debug).userData;
+                JSONArray list = productionList(ud);
+                JSONObject obj = params instanceof JSONObject ? (JSONObject) params : new JSONObject();
+                JSONArray uids = obj.optJSONArray("uids");
+                JSONArray taps = obj.optJSONArray("pool_taps");
+                long now = UserData.gameServerTime();
+                boolean changed = false;
+                if (uids != null) {
+                    for (int i = 0; i < uids.length(); i++) {
+                        JSONObject entry = findProduction(list, uids.optInt(i, -1));
+                        if (entry == null) continue;
+                        long finishTime = entry.optLong("start_time", 0L)
+                                + entry.optLong("product_time", 300L);
+                        if (now < finishTime) continue;
+                        entry.put("state", 3);
+                        if (taps != null && i < taps.length()) {
+                            entry.put("pool_taps", Math.max(0, taps.optInt(i, 0)));
+                        }
+                        changed = true;
+                    }
+                }
+                if (changed) store.save(uid, ud);
+                return makeResponse(MAIN_CMD_PRODUCT_FINISH);
+            }
 
-            case MAIN_CMD_PRODUCT_CANCEL:
+            case MAIN_CMD_PRODUCT_CANCEL: {
+                JSONObject ud = UserData.loadOrCreateUser(store, uid, debug).userData;
+                JSONArray list = productionList(ud);
+                int targetUid = productUid(params);
+                if (findProduction(list, targetUid) != null) {
+                    removeProduction(list, targetUid);
+                    store.save(uid, ud);
+                }
+                JSONObject resp = makeResponse(MAIN_CMD_PRODUCT_CANCEL);
+                resp.put("uid", targetUid);
+                return resp;
+            }
             case MAIN_CMD_PRODUCT_RECIEVE_TIMEOUT: {
+                JSONObject ud = UserData.loadOrCreateUser(store, uid, debug).userData;
+                JSONArray list = productionList(ud);
+                int targetUid = productUid(params);
+                JSONObject entry = findProduction(list, targetUid);
+                if (entry != null && UserData.gameServerTime() >=
+                        entry.optLong("start_time", 0L) + entry.optLong("product_time", 300L)
+                                + entry.optLong("receive_timeout", 36000L)) {
+                    removeProduction(list, targetUid);
+                    store.save(uid, ud);
+                }
                 JSONObject resp = makeResponse(cmd);
-                resp.put("uid", extractIntParam(params, "uid", 0));
+                resp.put("uid", targetUid);
                 return resp;
             }
             case MAIN_CMD_PRODUCT_TAP: {
@@ -551,8 +740,40 @@ public final class CommandHandlers {
                 return resp;
             }
             case MAIN_CMD_PRODUCT_REWARDSTATE_CHANGE: {
+                JSONObject ud = UserData.loadOrCreateUser(store, uid, debug).userData;
+                JSONArray list = productionList(ud);
+                JSONObject obj = params instanceof JSONObject ? (JSONObject) params : new JSONObject();
+                JSONArray uids = obj.optJSONArray("uids");
+                JSONArray states = obj.optJSONArray("new_reward_states");
+                JSONArray finished = new JSONArray();
+                boolean changed = false;
+                if (uids != null && states != null) {
+                    for (int i = 0; i < Math.min(uids.length(), states.length()); i++) {
+                        JSONObject entry = findProduction(list, uids.optInt(i, -1));
+                        if (entry == null) continue;
+                        JSONArray rewardStates = entry.optJSONArray("reward_states");
+                        if (rewardStates == null || rewardStates.length() == 0) continue;
+                        int next = states.optInt(i, 3);
+                        int targetIndex = -1;
+                        for (int j = 0; j < rewardStates.length(); j++) {
+                            if (rewardStates.optInt(j, -1) == next) {
+                                targetIndex = j;
+                                break;
+                            }
+                        }
+                        if (targetIndex < 0) continue;
+                        JSONArray shifted = new JSONArray();
+                        for (int j = targetIndex; j < rewardStates.length(); j++) {
+                            shifted.put(rewardStates.optInt(j));
+                        }
+                        entry.put("reward_states", shifted);
+                        changed = true;
+                        if (next == 3) finished.put(entry.optInt("uid"));
+                    }
+                }
+                if (changed) store.save(uid, ud);
                 JSONObject resp = makeResponse(MAIN_CMD_PRODUCT_REWARDSTATE_CHANGE);
-                resp.put("finished_uids", JSONObject.NULL);
+                resp.put("finished_uids", finished.length() > 0 ? finished : JSONObject.NULL);
                 return resp;
             }
             case MAIN_CMD_LAYOUT_EDIT:
@@ -610,9 +831,55 @@ public final class CommandHandlers {
                 return makeResponse(MAIN_CMD_ADD_POOL_HAPINESS);
             }
             case MAIN_CMD_PANELMISSION_SELECT:
-            case MAIN_CMD_PANELMISSION_SEND_PROGRESS:
-            case MAIN_CMD_PANELMISSION_SETPIECE:
+                if (params instanceof JSONObject) {
+                    JSONObject obj = (JSONObject) params;
+                    JSONObject ud = UserData.loadOrCreateUser(store, uid, debug).userData;
+                    int roomIndex = obj.optInt("room_index", 0);
+                    JSONArray edits = ud.optJSONArray("room_edits");
+                    if (edits != null && roomIndex >= 0 && roomIndex < edits.length()) {
+                        JSONObject edit = edits.optJSONObject(roomIndex);
+                        if (edit != null) {
+                            edit.put("panel_mission_id", obj.optInt("panel_mission_id", -1));
+                            store.save(uid, ud);
+                        }
+                    }
+                }
                 return makeResponse(cmd);
+            case MAIN_CMD_PANELMISSION_SEND_PROGRESS:
+            case MAIN_CMD_PANELMISSION_SETPIECE: {
+                JSONObject ud = UserData.loadOrCreateUser(store, uid, debug).userData;
+                JSONObject obj = params instanceof JSONObject ? (JSONObject) params : new JSONObject();
+                int panelId = obj.optInt("panel_mission_id", -1);
+                JSONArray panels = ud.optJSONArray("panel_missions");
+                boolean changed = false;
+                if (panels != null) {
+                    for (int i = 0; i < panels.length(); i++) {
+                        JSONObject panel = panels.optJSONObject(i);
+                        if (panel == null || (panelId >= 0 && panel.optInt("id", -1) != panelId)) continue;
+                        JSONArray missions = panel.optJSONArray("missions");
+                        JSONArray ids = obj.optJSONArray("mission_ids");
+                        if (missions == null || ids == null) continue;
+                        JSONArray progresses = obj.optJSONArray("progresses");
+                        for (int j = 0; j < ids.length(); j++) {
+                            int missionId = ids.optInt(j, -1);
+                            for (int k = 0; k < missions.length(); k++) {
+                                JSONObject mission = missions.optJSONObject(k);
+                                if (mission == null || mission.optInt("id", -1) != missionId) continue;
+                                if (cmd == MAIN_CMD_PANELMISSION_SETPIECE) {
+                                    mission.put("set_piece", true);
+                                } else if (progresses != null && j < progresses.length()) {
+                                    mission.put("progress", Math.max(mission.optInt("progress", 0),
+                                            progresses.optInt(j, 0)));
+                                }
+                                changed = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+                if (changed) store.save(uid, ud);
+                return makeResponse(cmd);
+            }
 
             case MAIN_CMD_PANELMISSION_SHOWEDEVENT: {
                 JSONObject resp = makeResponse(MAIN_CMD_PANELMISSION_SHOWEDEVENT);
