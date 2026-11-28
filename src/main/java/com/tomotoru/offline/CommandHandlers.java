@@ -1044,7 +1044,7 @@ public final class CommandHandlers {
                 boolean changed = false;
                 for (int i = 0; i < list.length(); i++) {
                     JSONObject entry = list.optJSONObject(i);
-                    if (entry != null && entry.optInt("state", 2) == 2
+                    if (entry != null && entry.optInt("type", 1) == 1 && entry.optInt("state", 2) == 2
                             && now >= entry.optLong("start_time", 0L)
                                     + entry.optLong("product_time", 300L)) {
                         entry.put("state", 3);
@@ -1123,7 +1123,7 @@ public final class CommandHandlers {
                 JSONArray list = productionList(ud);
                 int productUid = productUid(params);
                 JSONObject entry = findProduction(list, productUid);
-                if (entry == null || UserData.gameServerTime() <
+                if (entry == null || entry.optInt("type", 1) != 1 || UserData.gameServerTime() <
                         entry.optLong("start_time", 0L) + entry.optLong("product_time", 300L)) {
                     return makeResponse(MAIN_CMD_PRODUCT_COMPLETE, -1);
                 }
@@ -1193,7 +1193,94 @@ public final class CommandHandlers {
                 resp.put("freerm", ud.optInt("freerm", 0));
                 return resp;
             }
-            case MAIN_CMD_PRODUCT_LEVELUP_COMPLETE:
+            case MAIN_CMD_PRODUCT_LEVELUP_START: {
+                JSONObject ud = UserData.loadOrCreateUser(store, uid, debug).userData;
+                JSONArray list = productionList(ud);
+                int furnitureUid = productUid(params);
+                JSONObject existing = findProduction(list, furnitureUid);
+                JSONArray furnitures = ud.optJSONArray("furnitures");
+                JSONObject furniture = null;
+                if (furnitures != null) {
+                    for (int i = 0; i < furnitures.length(); i++) {
+                        JSONObject candidate = furnitures.optJSONObject(i);
+                        if (candidate != null && candidate.optInt("uid", -1) == furnitureUid) {
+                            furniture = candidate;
+                            break;
+                        }
+                    }
+                }
+                int furnitureId = furniture != null ? furniture.optInt("furniture_id", -1) : -1;
+                int level = furniture != null ? furniture.optInt("level", 1) : -1;
+                int exp = furniture != null ? furniture.optInt("exp", 0) : -1;
+                int costExp = FurnitureLevelCatalog.exp(level);
+                int costGm = FurnitureLevelCatalog.gm(level);
+                int duration = FurnitureLevelCatalog.time(level);
+                if (existing != null || furniture == null || !ShopCatalog.isKnownFurniture(furnitureId)
+                        || duration < 0 || exp < costExp || ud.optInt("gmoney", 0) < costGm) {
+                    return makeResponse(MAIN_CMD_PRODUCT_LEVELUP_START, RESPONSE_ERROR_OTHERS);
+                }
+                long now = UserData.gameServerTime();
+                JSONObject entry = new JSONObject();
+                entry.put("uid", furnitureUid);
+                entry.put("type", 2);
+                entry.put("id", 1);
+                entry.put("level", level);
+                entry.put("state", 2);
+                entry.put("start_time", now);
+                entry.put("product_time", duration);
+                entry.put("costume_id_list", "[]");
+                entry.put("room_index", -1);
+                entry.put("reward_states", "[]");
+                list.put(entry);
+                store.save(uid, ud);
+                JSONObject resp = makeResponse(MAIN_CMD_PRODUCT_LEVELUP_START);
+                resp.put("start_time", now);
+                resp.put("product_time", duration);
+                resp.put("reward_states", "[]");
+                return resp;
+            }
+            case MAIN_CMD_PRODUCT_LEVELUP_COMPLETE: {
+                JSONObject ud = UserData.loadOrCreateUser(store, uid, debug).userData;
+                JSONArray list = productionList(ud);
+                int furnitureUid = productUid(params);
+                JSONObject entry = findProduction(list, furnitureUid);
+                JSONArray furnitures = ud.optJSONArray("furnitures");
+                JSONObject furniture = null;
+                if (furnitures != null) {
+                    for (int i = 0; i < furnitures.length(); i++) {
+                        JSONObject candidate = furnitures.optJSONObject(i);
+                        if (candidate != null && candidate.optInt("uid", -1) == furnitureUid) {
+                            furniture = candidate;
+                            break;
+                        }
+                    }
+                }
+                if (entry == null || entry.optInt("type", -1) != 2 || entry.optInt("state", -1) != 2
+                        || entry.optInt("id", -1) != 1 || furniture == null
+                        || !ShopCatalog.isKnownFurniture(furniture.optInt("furniture_id", -1))
+                        || entry.optLong("start_time", -1L) < 0L
+                        || entry.optInt("product_time", -1) <= 0
+                        || UserData.gameServerTime() - entry.optLong("start_time")
+                                < entry.optInt("product_time")) {
+                    return makeResponse(MAIN_CMD_PRODUCT_LEVELUP_COMPLETE, RESPONSE_ERROR_OTHERS);
+                }
+                int level = entry.optInt("level", -1);
+                int expCost = FurnitureLevelCatalog.exp(level);
+                int gmCost = FurnitureLevelCatalog.gm(level);
+                if (level < 1 || level >= FurnitureLevelCatalog.maxLevel()
+                        || furniture.optInt("level", -1) != level
+                        || expCost < 0 || gmCost < 0
+                        || furniture.optInt("exp", 0) < expCost
+                        || ud.optInt("gmoney", -1) < gmCost) {
+                    return makeResponse(MAIN_CMD_PRODUCT_LEVELUP_COMPLETE, RESPONSE_ERROR_OTHERS);
+                }
+                furniture.put("exp", furniture.optInt("exp") - expCost);
+                furniture.put("level", level + 1);
+                addGm(ud, -gmCost);
+                removeProduction(list, furnitureUid);
+                store.save(uid, ud);
+                return makeResponse(MAIN_CMD_PRODUCT_LEVELUP_COMPLETE);
+            }
             case MAIN_CMD_PRODUCT_DELIVER_COMPLETE:
                 return makeResponse(cmd);
             case MAIN_CMD_PRODUCT_FINISH: {
@@ -1207,7 +1294,7 @@ public final class CommandHandlers {
                 if (uids != null) {
                     for (int i = 0; i < uids.length(); i++) {
                         JSONObject entry = findProduction(list, uids.optInt(i, -1));
-                        if (entry == null) continue;
+                        if (entry == null || entry.optInt("type", 1) != 1) continue;
                         long finishTime = entry.optLong("start_time", 0L)
                                 + entry.optLong("product_time", 300L);
                         if (now < finishTime) continue;
@@ -1239,7 +1326,7 @@ public final class CommandHandlers {
                 JSONArray list = productionList(ud);
                 int targetUid = productUid(params);
                 JSONObject entry = findProduction(list, targetUid);
-                if (entry != null && UserData.gameServerTime() >=
+                if (entry != null && entry.optInt("type", 1) == 1 && UserData.gameServerTime() >=
                         entry.optLong("start_time", 0L) + entry.optLong("product_time", 300L)
                                 + entry.optLong("receive_timeout", 36000L)) {
                     removeProduction(list, targetUid);

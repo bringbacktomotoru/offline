@@ -42,6 +42,96 @@ public final class CommandHandlersProductionTest {
         check("[10]".equals(product.optString("wait_taps")), "setting 1 wait taps");
         check("[30]".equals(product.optString("tap_nums")), "setting 1 tap count");
 
+        JSONObject levelupUser = store.load(UID);
+        JSONObject levelupFurniture = levelupUser.getJSONArray("furnitures").getJSONObject(1);
+        levelupFurniture.put("exp", 4);
+        store.save(UID, levelupUser);
+        int gmBeforeLevelup = store.load(UID).optInt("gmoney");
+        JSONObject levelupParams = new JSONObject().put("uid", 2);
+        JSONObject levelupStart = command(store, CommandHandlers.MAIN_CMD_PRODUCT_LEVELUP_START,
+                levelupParams);
+        check(levelupStart.optInt("ret") == CommandHandlers.RESPONSE_SUCCEED
+                        && levelupStart.optInt("product_time") == 60
+                        && "[]".equals(levelupStart.optString("reward_states")),
+                "level 1 upgrade uses table 1 timing and the Squirrel response fields");
+        JSONObject persistedLevelup = store.load(UID).getJSONArray("production_list").getJSONObject(1);
+        check(persistedLevelup.optInt("type") == 2 && persistedLevelup.optInt("id") == 1
+                        && persistedLevelup.optInt("level") == 1,
+                "level-up is persisted separately from regular production at wire id 1");
+        check(store.load(UID).optInt("gmoney") == gmBeforeLevelup
+                        && store.load(UID).getJSONArray("furnitures").getJSONObject(1)
+                                .optInt("level") == 1,
+                "starting an upgrade neither charges nor changes level");
+        JSONObject earlyLevelup = command(store, CommandHandlers.MAIN_CMD_PRODUCT_LEVELUP_COMPLETE,
+                levelupParams);
+        check(earlyLevelup.optInt("ret") != CommandHandlers.RESPONSE_SUCCEED,
+                "level-up cannot complete before its table duration");
+
+        levelupUser = store.load(UID);
+        persistedLevelup = levelupUser.getJSONArray("production_list").getJSONObject(1);
+        persistedLevelup.put("start_time", UserData.gameServerTime() - 61L);
+        levelupUser.put("gmoney", 0);
+        store.save(UID, levelupUser);
+        JSONObject afterReload = command(store, CommandHandlers.MAIN_CMD_PRODUCT_UPDATE, new JSONObject());
+        JSONObject listedUpgrade = afterReload.getJSONArray("production_list").getJSONObject(1);
+        check(listedUpgrade.getInt("state") == 2
+                        && new JSONArray(listedUpgrade.getString("costume_id_list")).length() == 0,
+                "reconnect lists an upgrade with the data the client decodes");
+        check(command(store, CommandHandlers.MAIN_CMD_PRODUCT_COMPLETE, levelupParams).optInt("ret")
+                        != CommandHandlers.RESPONSE_SUCCEED,
+                "the standard production claim cannot remove an upgrade");
+        JSONObject brokeLevelup = command(store, CommandHandlers.MAIN_CMD_PRODUCT_LEVELUP_COMPLETE,
+                levelupParams);
+        check(brokeLevelup.optInt("ret") != CommandHandlers.RESPONSE_SUCCEED
+                        && store.load(UID).getJSONArray("furnitures").getJSONObject(1)
+                                .optInt("level") == 1,
+                "upgrade with insufficient completion funds leaves level and job intact");
+        levelupUser = store.load(UID);
+        levelupUser.put("gmoney", gmBeforeLevelup);
+        store.save(UID, levelupUser);
+        JSONObject levelupComplete = command(store, CommandHandlers.MAIN_CMD_PRODUCT_LEVELUP_COMPLETE,
+                levelupParams);
+        check(levelupComplete.optInt("ret") == CommandHandlers.RESPONSE_SUCCEED
+                        && !levelupComplete.has("reward"),
+                "completed level-up has no unsupported reward tuple");
+        levelupFurniture = store.load(UID).getJSONArray("furnitures").getJSONObject(1);
+        check(levelupFurniture.optInt("level") == 2 && levelupFurniture.optInt("exp") == 0
+                        && store.load(UID).optInt("gmoney") == gmBeforeLevelup - 1,
+                "level-up completion charges GM and consumes the level's required furniture exp");
+        check(command(store, CommandHandlers.MAIN_CMD_PRODUCT_LEVELUP_COMPLETE, levelupParams).optInt("ret")
+                        != CommandHandlers.RESPONSE_SUCCEED && store.load(UID).optInt("gmoney") == gmBeforeLevelup - 1,
+                "an upgrade can only charge once");
+        levelupUser = store.load(UID);
+        levelupUser.getJSONArray("furnitures").getJSONObject(1).put("exp", 4);
+        store.save(UID, levelupUser);
+        JSONObject secondLevelStart = command(store, CommandHandlers.MAIN_CMD_PRODUCT_LEVELUP_START,
+                levelupParams);
+        check(secondLevelStart.optInt("ret") == CommandHandlers.RESPONSE_SUCCEED
+                        && secondLevelStart.optInt("product_time") == 60,
+                "level 2 uses its own table entry");
+        levelupUser = store.load(UID);
+        persistedLevelup = levelupUser.getJSONArray("production_list")
+                .getJSONObject(levelupUser.getJSONArray("production_list").length() - 1);
+        check(persistedLevelup.optInt("level") == 2, "level 2 persists the expected level");
+        command(store, CommandHandlers.MAIN_CMD_PRODUCT_CANCEL, levelupParams);
+        levelupUser = store.load(UID);
+        levelupFurniture = levelupUser.getJSONArray("furnitures").getJSONObject(1);
+        levelupFurniture.put("level", 3).put("exp", 6);
+        store.save(UID, levelupUser);
+        JSONObject thirdLevelStart = command(store, CommandHandlers.MAIN_CMD_PRODUCT_LEVELUP_START,
+                levelupParams);
+        check(thirdLevelStart.optInt("ret") == CommandHandlers.RESPONSE_SUCCEED
+                        && thirdLevelStart.optInt("product_time") == 180,
+                "level 3 uses its distinct table duration");
+        levelupUser = store.load(UID);
+        persistedLevelup = levelupUser.getJSONArray("production_list")
+                .getJSONObject(levelupUser.getJSONArray("production_list").length() - 1);
+        persistedLevelup.put("start_time", UserData.gameServerTime() - 181L);
+        store.save(UID, levelupUser);
+        check(command(store, CommandHandlers.MAIN_CMD_PRODUCT_LEVELUP_COMPLETE, levelupParams).optInt("ret")
+                        == CommandHandlers.RESPONSE_SUCCEED && store.load(UID).optInt("gmoney") == gmBeforeLevelup - 6,
+                "level 3 charges its distinct table GM cost");
+
         JSONObject extraFurnitureUser = store.load(UID);
         extraFurnitureUser.getJSONArray("furnitures")
                 .put(new JSONObject().put("uid", 200).put("furniture_id", 104)
