@@ -14,6 +14,12 @@ python -m tools.build.build_apk --mode offline
 
 The tools repository pins this project as a submodule. Its builder compiles the Android sources as Java 8, merges them into `classes.dex`, and calls `OfflineServer.start(Context)` during application startup. This repository’s [releases](https://github.com/bringbacktomotoru/offline/releases) provide source snapshots; download the APKs from [Builds](https://github.com/bringbacktomotoru/builds/releases).
 
+### Build notifications
+
+Pushing to `main` sends a `repository_dispatch` event (`upstream-changed`) to `bringbacktomotoru/builds`. The event’s `client_payload` contains `repo` (this repository’s full name) and `sha` (the pushed commit). Configure the `BUILDS_DISPATCH_TOKEN` Actions secret with a token authorized to dispatch events to `bringbacktomotoru/builds` (fine-grained token with repository access and Contents: read and write, or a classic token with `repo` access).
+
+The dispatch job runs only after the JVM CI job succeeds. CI uses Java 17 to compile the standalone server for Java 8, excluding Android-only classes, verifies the pinned `org.json` JAR checksum, then starts `StandaloneMain` and checks `GET /health` with bounded retries and guaranteed process cleanup. It also discovers optional autonomous Java tests under `src/test/java/**/*Test.java`: each must be a self-contained class whose fully qualified name matches its path and whose `main` method runs assertions and exits nonzero on failure. Tests are compiled against the server classes and org.json, then each is run with a 30-second timeout. No gameplay code is included in this workflow change.
+
 ## Runtime and testing
 
 | Environment | Entry point | Assets and saves |
