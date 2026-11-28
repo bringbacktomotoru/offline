@@ -56,7 +56,7 @@ public final class UserData {
         c.put("id", costumeId);
         c.put("exp", 0);
         c.put("level", 1);
-        c.put("health", 100);
+        c.put("health", 2);
         c.put("pat_time", 0);
         c.put("pat_power", 3);
         c.put("pat_mood", 0);
@@ -134,7 +134,7 @@ public final class UserData {
         costumes.put(makeCostume(109001));
         ud.put("costumes", costumes);
 
-        ud.put("work_rewards", new JSONArray());
+        ud.put("work_rewards", new JSONObject());
         ud.put("items", new JSONObject());
         ud.put("purchase_records", new JSONObject());
         ud.put("gacha_data", new JSONArray());
@@ -310,11 +310,49 @@ public final class UserData {
             for (int j = 0; j < mLen; j++) {
                 out.put(motions.optInt(j));
             }
-            out.put(0); // has_work_data = 0
+            JSONObject work = c.optJSONObject("work_data");
+            out.put(work != null ? 1 : 0);
+            if (work != null) {
+                out.put(work.optInt("state", 1));
+                out.put(work.optLong("start_time", 0L));
+                out.put(work.optInt("costume_id", c.optInt("id", 109001)));
+                out.put(work.optInt("work_id", 0));
+                out.put(work.optInt("room_id", 1));
+            }
         }
 
-        // 7. WorkRewardData list
-        out.put(0);
+        // 7. WorkRewardData grouped by costume, then work/action id.
+        JSONObject workRewards = ud.optJSONObject("work_rewards");
+        int workCount = workRewards != null ? workRewards.length() : 0;
+        out.put(workCount);
+        if (workRewards != null) {
+            Iterator<String> costumesIt = workRewards.keys();
+            while (costumesIt.hasNext()) {
+                String costumeId = costumesIt.next();
+                JSONObject actions = workRewards.optJSONObject(costumeId);
+                out.put(Integer.parseInt(costumeId));
+                out.put(actions != null ? actions.length() : 0);
+                if (actions != null) {
+                    Iterator<String> actionsIt = actions.keys();
+                    while (actionsIt.hasNext()) {
+                        String workId = actionsIt.next();
+                        JSONArray indices = actions.optJSONArray(workId);
+                        int count = indices != null ? indices.length() : 0;
+                        out.put(Integer.parseInt(workId));
+                        out.put(count);
+                        for (int j = 0; j < count; j++) out.put(indices.optInt(j));
+                    }
+                }
+                out.put(actions != null ? actions.length() : 0);
+                if (actions != null) {
+                    Iterator<String> versionsIt = actions.keys();
+                    while (versionsIt.hasNext()) {
+                        out.put(Integer.parseInt(versionsIt.next()));
+                        out.put(0); // shipped CostumeActionSetting reward_version
+                    }
+                }
+            }
+        }
 
         // 8. Items map
         JSONObject items = ud.optJSONObject("items");

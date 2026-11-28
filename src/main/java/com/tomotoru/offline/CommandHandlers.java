@@ -150,7 +150,10 @@ public final class CommandHandlers {
                 return;
             }
         }
-        costumes.put(UserData.makeCostume(costumeId));
+        JSONObject created = UserData.makeCostume(costumeId);
+        Integer healthTable = WorkCatalog.HEALTH_TABLES.get(costumeId);
+        created.put("health", healthTable != null && healthTable == 1 ? 10 : 2);
+        costumes.put(created);
     }
 
     private static int extractIntParam(Object params, String key, int defaultVal) {
@@ -248,13 +251,9 @@ public final class CommandHandlers {
 
     private static JSONArray productionList(JSONObject ud) throws JSONException {
         JSONArray list = ud.optJSONArray("production_list");
-        if (list == null) {
-            list = new JSONArray();
-            ud.put("production_list", list);
-        }
+        if (list == null) { list = new JSONArray(); ud.put("production_list", list); }
         return list;
     }
-
     private static JSONObject findProduction(JSONArray list, int uid) {
         for (int i = 0; i < list.length(); i++) {
             JSONObject entry = list.optJSONObject(i);
@@ -262,7 +261,14 @@ public final class CommandHandlers {
         }
         return null;
     }
-
+    private static JSONObject findCostume(JSONObject ud, int id) {
+        JSONArray costumes = ud.optJSONArray("costumes");
+        if (costumes != null) for (int i = 0; i < costumes.length(); i++) {
+            JSONObject c = costumes.optJSONObject(i);
+            if (c != null && c.optInt("id", -1) == id) return c;
+        }
+        return null;
+    }
     private static int productUid(Object params) {
         return extractIntParam(params, "uid", -1);
     }
@@ -321,6 +327,52 @@ public final class CommandHandlers {
         }
         for (int i = list.length() - 1; i >= 0; i--) list.remove(i);
         for (int i = 0; i < remaining.length(); i++) list.put(remaining.get(i));
+    }
+
+    private static JSONObject workData(JSONObject costume) {
+        return costume == null ? null : costume.optJSONObject("work_data");
+    }
+
+    private static WorkCatalog.Setting workSetting(int id) {
+        return WorkCatalog.SETTINGS.get(id);
+    }
+
+    private static int maxCostumeHealth(JSONObject costume) {
+        int costumeId = costume.optInt("id", -1);
+        int table = WorkCatalog.HEALTH_TABLES.containsKey(costumeId)
+                ? WorkCatalog.HEALTH_TABLES.get(costumeId) : 0;
+        int[][] health = {
+            {2, 3, 4, 10, 50, 100, 150, 200, 230, 250, 270, 290, 310, 340, 370, 410, 450, 500, 550, 600},
+            {10, 15, 20, 40, 70, 110, 160, 200, 230, 250, 270, 290, 310, 340, 370, 410, 450, 500, 550, 600}
+        };
+        int level = Math.max(1, Math.min(20, costume.optInt("level", 1)));
+        return health[table][level - 1];
+    }
+
+    private static int[] selectWorkReward(JSONArray collected, int workId) {
+        WorkCatalog.Setting setting = WorkCatalog.SETTINGS.get(workId);
+        if (setting == null) return new int[] {-1, 3, 0, 0, 0};
+        int[][] rows = setting.rewards;
+        boolean[] used = new boolean[rows.length];
+        int total = 0;
+        for (int i = 0; i < rows.length; i++) {
+            boolean seen = false;
+            if (collected != null) {
+                for (int j = 0; j < collected.length(); j++) {
+                    if (collected.optInt(j, -1) == i) { seen = true; break; }
+                }
+            }
+            used[i] = seen;
+            if (!seen) total += rows[i][3];
+        }
+        if (total == 0) return new int[] {-1, 3, 0, setting.gm, 100};
+        int roll = RNG.nextInt(total);
+        for (int i = 0; i < rows.length; i++) {
+            if (!used[i] && (roll -= rows[i][3]) < 0) {
+                return new int[] {i, rows[i][0], rows[i][1], rows[i][2], rows[i][3]};
+            }
+        }
+        return new int[] {-1, 3, 0, setting.gm, 100};
     }
 
     public static JSONObject handleEntrance(JsonStore store, JSONObject params, boolean debug)
@@ -418,7 +470,7 @@ public final class CommandHandlers {
         }
     }
 
-    public static JSONObject handleMain(
+    public static synchronized JSONObject handleMain(
             JsonStore store, int cmd, Object params, String uid, boolean debug) throws JSONException {
         switch (cmd) {
             case MAIN_CMD_SESSION_CHECK:
@@ -549,35 +601,181 @@ public final class CommandHandlers {
                 return resp;
             }
             case MAIN_CMD_WORK_START: {
+                JSONObject ud = UserData.loadOrCreateUser(store, uid, debug).userData;
+                int costumeId;
+                int selection;
+                if (params instanceof JSONArray) {
+                    JSONArray a = (JSONArray) params;
+                    costumeId = a.optInt(0, -1);
+                    selection = a.optInt(1, 0);
+                } else {
+                    costumeId = extractIntParam(params, "costume_id", -1);
+                    selection = extractIntParam(params, "work_id",
+                            extractIntParam(params, "action_index", 0));
+                }
+                JSONObject costume = findCostume(ud, costumeId);
+                long now = UserData.gameServerTime();
+                int[] actions = WorkCatalog.ACTIONS.get(costumeId);
+                int workId = actions != null && selection >= 0 && selection < actions.length
+                        ? actions[selection] : -1;
+                WorkCatalog.Setting setting = workSetting(workId);
+                if (costume != null && setting != null && workData(costume) == null
+                        && costume.optInt("health", 0) >= setting.health) {
+                    costume.put("health", costume.optInt("health", 0) - setting.health);
+                    JSONObject work = new JSONObject();
+                    work.put("state", 1);
+                    work.put("start_time", now);
+                    work.put("costume_id", costumeId);
+                    work.put("work_id", workId);
+                    work.put("room_id", 1);
+                    costume.put("work_data", work);
+                    store.save(uid, ud);
+                    JSONObject resp = makeResponse(MAIN_CMD_WORK_START);
+                    resp.put("work_id", workId);
+                    resp.put("start_time", now);
+                    return resp;
+                }
                 JSONObject resp = makeResponse(MAIN_CMD_WORK_START);
-                resp.put("work_id", extractIntParam(params, "work_id", 1));
-                resp.put("start_time", UserData.gameServerTime());
+                resp.put("work_id", -1);
+                resp.put("start_time", now);
                 return resp;
             }
             case MAIN_CMD_WORK_UPDATE: {
+                JSONObject ud = UserData.loadOrCreateUser(store, uid, debug).userData;
+                int costumeId = params instanceof JSONArray
+                        ? ((JSONArray) params).optInt(0, -1)
+                        : extractIntParam(params, "costume_id", -1);
+                JSONObject work = workData(findCostume(ud, costumeId));
+                int id = work != null ? work.optInt("work_id", -1) : -1;
+                WorkCatalog.Setting setting = workSetting(id);
+                long remaining = work != null && setting != null
+                        ? Math.max(0L, work.optLong("start_time", 0L) + setting.time
+                                - UserData.gameServerTime()) : 0L;
                 JSONObject resp = makeResponse(MAIN_CMD_WORK_UPDATE);
-                resp.put("remaining_time", 0);
+                resp.put("remaining_time", remaining);
+                if (remaining > 0) resp.put("ret", -9);
                 return resp;
             }
             case MAIN_CMD_WORK_COMPLETE: {
                 JSONObject ud = UserData.loadOrCreateUser(store, uid, debug).userData;
-                addGm(ud, 200);
-                store.save(uid, ud);
+                int costumeId = params instanceof JSONArray
+                        ? ((JSONArray) params).optInt(0, -1)
+                        : extractIntParam(params, "costume_id", -1);
+                JSONObject costume = findCostume(ud, costumeId);
+                JSONObject work = workData(costume);
+                int id = work != null ? work.optInt("work_id", -1) : -1;
+                long now = UserData.gameServerTime();
+                WorkCatalog.Setting setting = workSetting(id);
+                if (work == null || setting == null
+                        || work.optLong("start_time", 0L) + setting.time > now) {
+                    JSONObject resp = makeResponse(MAIN_CMD_WORK_COMPLETE);
+                    resp.put("work_id", id);
+                    resp.put("reward_index", -1);
+                    return resp;
+                }
+                JSONObject rewards = ud.optJSONObject("work_rewards");
+                if (rewards == null) { rewards = new JSONObject(); ud.put("work_rewards", rewards); }
+                JSONObject byWork = rewards.optJSONObject(String.valueOf(costumeId));
+                if (byWork == null) { byWork = new JSONObject(); rewards.put(String.valueOf(costumeId), byWork); }
+                JSONArray collected = byWork.optJSONArray(String.valueOf(id));
+                int[] reward = selectWorkReward(collected, id);
+                if (collected == null) { collected = new JSONArray(); byWork.put(String.valueOf(id), collected); }
+                if (reward[0] >= 0) collected.put(reward[0]);
+                int uid0 = allocUid(ud);
+                int uid1 = allocUid(ud);
+                int uid2 = allocUid(ud);
+                int uid3 = allocUid(ud);
+                addGm(ud, setting.gm + (reward[1] == 3 ? reward[3] : 0));
+                costume.put("exp", costume.optInt("exp", 0) + setting.costumeExp);
+                int roomId = work.optInt("room_id", 1);
+                if (reward[1] == 2) ud.put("freerm", ud.optInt("freerm", 100) + reward[3]);
+                else if (reward[1] == 5) {
+                    JSONArray furniture = ud.optJSONArray("furnitures");
+                    if (furniture == null) { furniture = new JSONArray(); ud.put("furnitures", furniture); }
+                    JSONObject f = new JSONObject();
+                    f.put("furniture_id", reward[2]); f.put("uid", uid3);
+                    f.put("exp", 0); f.put("level", 1); f.put("current_view_index", 0);
+                    f.put("product_type", 0); f.put("room_id", 1); furniture.put(f);
+                } else if (reward[1] == 9) {
+                    JSONArray chars = ud.optJSONArray("characters");
+                    Integer mappedCharacter = WorkCatalog.CHARACTERS.get(costumeId);
+                    int characterId = mappedCharacter != null ? mappedCharacter : costumeId / 1000;
+                    if (chars != null) for (int i = 0; i < chars.length(); i++) {
+                        JSONObject ch = chars.optJSONObject(i);
+                        if (ch != null && ch.optInt("id", -1) == characterId) {
+                            JSONArray motions = ch.optJSONArray("motions");
+                            if (motions == null) { motions = new JSONArray(); ch.put("motions", motions); }
+                            boolean found = false;
+                            for (int j = 0; j < motions.length(); j++) if (motions.optInt(j) == reward[2]) found = true;
+                            if (!found) motions.put(reward[2]);
+                        }
+                    }
+                }
+                costume.remove("work_data");
                 JSONObject resp = makeResponse(MAIN_CMD_WORK_COMPLETE);
-                resp.put("work_id", extractIntParam(params, "work_id", 1));
-                resp.put("reward_index", 0);
-                resp.put("reward0", JSONObject.NULL);
+                resp.put("work_id", id);
+                resp.put("reward_index", reward[0]);
+                store.save(uid, ud);
+                JSONArray reward0 = new JSONArray();
+                reward0.put(uid0); reward0.put(11); reward0.put(costumeId);
+                reward0.put(setting.costumeExp); reward0.put(costumeId);
+                JSONArray reward1 = new JSONArray();
+                reward1.put(uid1); reward1.put(13); reward1.put(roomId);
+                reward1.put(setting.roomExp); reward1.put(roomId);
+                JSONArray reward2 = new JSONArray();
+                reward2.put(uid2); reward2.put(3); reward2.put(0);
+                reward2.put(setting.gm); reward2.put(0);
+                JSONArray reward3 = new JSONArray();
+                reward3.put(uid3); reward3.put(reward[1]); reward3.put(reward[2]);
+                reward3.put(reward[3]); reward3.put(reward[1] == 5 ? uid3 : 0);
+                resp.put("reward0", reward0.toString());
+                resp.put("reward1", reward1.toString());
+                resp.put("reward2", reward2.toString());
+                resp.put("reward3", reward3.toString());
                 return resp;
             }
             case MAIN_CMD_WORK_CANCEL: {
+                JSONObject ud = UserData.loadOrCreateUser(store, uid, debug).userData;
+                int costumeId = params instanceof JSONArray
+                        ? ((JSONArray) params).optInt(0, -1)
+                        : extractIntParam(params, "costume_id", -1);
+                JSONObject costume = findCostume(ud, costumeId);
+                JSONObject work = workData(costume);
+                int id = work != null ? work.optInt("work_id", -1) : -1;
+                if (work != null) {
+                    WorkCatalog.Setting setting = workSetting(id);
+                    if (setting != null) {
+                        costume.put("health", Math.min(maxCostumeHealth(costume),
+                                costume.optInt("health", 0) + setting.health));
+                    }
+                    costume.remove("work_data");
+                    store.save(uid, ud);
+                }
                 JSONObject resp = makeResponse(MAIN_CMD_WORK_CANCEL);
-                resp.put("work_id", extractIntParam(params, "work_id", 1));
+                resp.put("work_id", id);
                 return resp;
             }
             case MAIN_CMD_WORK_SHORTENING: {
                 JSONObject ud = UserData.loadOrCreateUser(store, uid, debug).userData;
+                int costumeId = params instanceof JSONArray
+                        ? ((JSONArray) params).optInt(0, -1)
+                        : extractIntParam(params, "costume_id", -1);
+                JSONObject work = workData(findCostume(ud, costumeId));
+                int id = work != null ? work.optInt("work_id", -1) : -1;
+                WorkCatalog.Setting setting = workSetting(id);
+                long remaining = work != null && setting != null
+                        ? Math.max(0L, work.optLong("start_time", 0L) + setting.time
+                                - UserData.gameServerTime()) : 0L;
+                int cost = remaining > 0 ? (int) (remaining / 180L) + 1 : 0;
+                int free = Math.min(ud.optInt("freerm", 100), cost);
+                if (cost > 0 && free + ud.optInt("rmoney", 0) >= cost) {
+                    ud.put("freerm", ud.optInt("freerm", 100) - free);
+                    ud.put("rmoney", ud.optInt("rmoney", 0) - (cost - free));
+                    work.put("start_time", work.optLong("start_time", 0L) - remaining);
+                    store.save(uid, ud);
+                }
                 JSONObject resp = makeResponse(MAIN_CMD_WORK_SHORTENING);
-                resp.put("work_id", extractIntParam(params, "work_id", 1));
+                resp.put("work_id", id);
                 resp.put("rmoney", ud.optInt("rmoney", 0));
                 resp.put("freerm", ud.optInt("freerm", 100));
                 return resp;
