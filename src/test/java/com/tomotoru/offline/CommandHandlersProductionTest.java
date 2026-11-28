@@ -92,7 +92,7 @@ public final class CommandHandlersProductionTest {
                 "completed production can be claimed");
         check(completed.optJSONArray("reward") != null
                         && completed.optJSONArray("reward").length() == 0,
-                "catalog has no item reward entries; claim remains empty");
+                "release client/catalog provide no final item-payout table; claim remains empty");
         JSONArray afterClaim = store.load(UID).getJSONArray("production_list");
         check(afterClaim.length() == 1 && afterClaim.getJSONObject(0).optInt("uid") == 200,
                 "claim removes only the claimed job atomically");
@@ -101,6 +101,55 @@ public final class CommandHandlersProductionTest {
                 new JSONObject().put("uid", 1));
         check(duplicateClaim.optInt("ret") != CommandHandlers.RESPONSE_SUCCEED,
                 "repeated claim cannot duplicate rewards");
+
+        JSONObject beforeTap = store.load(UID);
+        int gmBeforeTap = beforeTap.optInt("gmoney");
+        JSONObject productTap = command(store, CommandHandlers.MAIN_CMD_PRODUCT_TAP,
+                new JSONObject().put("uid", 200));
+        check(productTap.optInt("add_gm") == 0
+                        && store.load(UID).optInt("gmoney") == gmBeforeTap,
+                "product tap has no unsupported payout");
+
+        JSONObject poolUser = store.load(UID);
+        JSONArray furniture = poolUser.getJSONArray("furnitures");
+        furniture.put(new JSONObject().put("uid", 201).put("furniture_id", 104));
+        furniture.put(new JSONObject().put("uid", 202).put("furniture_id", 105));
+        furniture.put(new JSONObject().put("uid", 203).put("furniture_id", 107));
+        furniture.put(new JSONObject().put("uid", 204).put("furniture_id", 10801)
+                .put("room_id", 1)); // Owned by this room, but not placed in a layout.
+        furniture.put(new JSONObject().put("uid", 205).put("furniture_id", 10805)
+                .put("room_id", 1)); // Another unplaced property.
+        furniture.put(new JSONObject().put("uid", 206).put("furniture_id", 100004)
+                .put("room_id", 1)); // Purin's FurnitureSetting base_tap_gm override is zero.
+        furniture.put(new JSONObject().put("uid", 207).put("furniture_id", 10901)
+                .put("room_id", 2)); // Furniture assigned to a different room is excluded.
+        JSONArray layouts = poolUser.getJSONArray("room_edits").getJSONObject(0)
+                .getJSONArray("layouts");
+        layouts.put(new JSONArray().put(1));
+        layouts.put(new JSONArray().put(2));
+        layouts.put(new JSONArray().put(201));
+        layouts.put(new JSONArray().put(202));
+        layouts.put(new JSONArray().put(203));
+        store.save(UID, poolUser);
+        JSONObject poolParams = new JSONObject()
+                .put("furniture_uids", new JSONArray().put(-1))
+                .put("tap_nums", new JSONArray().put(3));
+        JSONObject pool = command(store, CommandHandlers.MAIN_CMD_ADD_POOL_HAPINESS, poolParams);
+        check(pool.optInt("ret") == CommandHandlers.RESPONSE_SUCCEED,
+                "pool endpoint matches the online standard response");
+        check(store.load(UID).optInt("gmoney") == gmBeforeTap + 9,
+                "pool payout counts unplaced first-room inventory, excludes other room and zero-base Purin");
+
+        JSONObject overflowUser = store.load(UID);
+        overflowUser.put("gmoney", Integer.MAX_VALUE);
+        overflowUser.getJSONArray("room_edits").getJSONObject(0).put("gmoney", Integer.MAX_VALUE);
+        store.save(UID, overflowUser);
+        JSONObject tooLargePool = command(store, CommandHandlers.MAIN_CMD_ADD_POOL_HAPINESS,
+                new JSONObject().put("furniture_uids", new JSONArray().put(-1))
+                        .put("tap_nums", new JSONArray().put(Integer.MAX_VALUE)));
+        check(tooLargePool.optInt("ret") == CommandHandlers.RESPONSE_ERROR_OTHERS
+                        && store.load(UID).optInt("gmoney") == Integer.MAX_VALUE,
+                "pool payout overflow is rejected without changing balances");
 
         JSONObject cancelStart = command(store, CommandHandlers.MAIN_CMD_PRODUCT_START, start);
         check(cancelStart.optInt("ret") == CommandHandlers.RESPONSE_SUCCEED, "job can restart");

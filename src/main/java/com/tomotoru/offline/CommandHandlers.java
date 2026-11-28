@@ -2,6 +2,10 @@ package com.tomotoru.offline;
 
 import java.util.Random;
 import java.util.UUID;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Map;
+import java.util.Set;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -318,6 +322,44 @@ public final class CommandHandlers {
 
     private static JSONArray productionRewardStates() {
         return new JSONArray().put(0).put(1).put(2).put(3);
+    }
+
+    /**
+     * Mirrors FurnitureAmountData/RoomEditData: count every furniture UID assigned to the room,
+     * whether placed or still in its property inventory, then apply its tap-GM setting. The pool
+     * wire carries no room UID, and offline userdata has no persisted active-room field, so use
+     * the first room edit. Furniture 100004 overrides the default base tap GM of 5 to 0.
+     */
+    private static int roomTapHappiness(JSONObject ud) {
+        JSONArray rooms = ud.optJSONArray("room_edits");
+        JSONObject firstRoom = rooms != null && rooms.length() > 0
+                ? rooms.optJSONObject(0) : null;
+        JSONArray furnitures = ud.optJSONArray("furnitures");
+        if (firstRoom == null || furnitures == null) return 0;
+        int roomUid = firstRoom.optInt("uid", 1);
+
+        Map<Integer, Integer> counts = new HashMap<>();
+        Set<Integer> seenUids = new HashSet<>();
+        for (int i = 0; i < Math.min(furnitures.length(), 10000); i++) {
+            JSONObject furniture = furnitures.optJSONObject(i);
+            if (furniture == null) continue;
+            int furnitureUid = furniture.optInt("uid", -1);
+            if (furnitureUid < 0 || !seenUids.add(furnitureUid)) continue;
+            int assignedRoom = furniture.has("room_id")
+                    ? furniture.optInt("room_id", roomUid)
+                    : furniture.optInt("room_idx", roomUid);
+            if (assignedRoom != roomUid) continue;
+            int furnitureId = furniture.optInt("furniture_id", -1);
+            counts.put(furnitureId, counts.containsKey(furnitureId)
+                    ? counts.get(furnitureId) + 1 : 1);
+        }
+        int total = 0;
+        for (Map.Entry<Integer, Integer> entry : counts.entrySet()) {
+            int base = entry.getKey() == 100004 ? 0 : 5;
+            int amount = entry.getValue();
+            total += base * (amount == 1 ? 1 : amount == 2 ? 1.6 : 1.8);
+        }
+        return total;
     }
 
     private static JSONObject panelMission(JSONObject ud, int panelId, int missionId) {
@@ -1140,11 +1182,9 @@ public final class CommandHandlers {
                 return resp;
             }
             case MAIN_CMD_PRODUCT_TAP: {
-                JSONObject ud = UserData.loadOrCreateUser(store, uid, debug).userData;
-                addGm(ud, 10);
-                store.save(uid, ud);
                 JSONObject resp = makeResponse(MAIN_CMD_PRODUCT_TAP);
-                resp.put("add_gm", 10);
+                // The client does not calculate this command's payout; do not invent one.
+                resp.put("add_gm", 0);
                 resp.put("bonus_hapiness", 0);
                 resp.put("bonus_recover_time", -1);
                 return resp;
@@ -1241,8 +1281,39 @@ public final class CommandHandlers {
             }
             case MAIN_CMD_ADD_POOL_HAPINESS: {
                 JSONObject ud = UserData.loadOrCreateUser(store, uid, debug).userData;
-                addGm(ud, 50);
-                store.save(uid, ud);
+                JSONObject obj = params instanceof JSONObject ? (JSONObject) params : new JSONObject();
+                JSONArray furnitureUids = obj.optJSONArray("furniture_uids");
+                JSONArray taps = obj.optJSONArray("tap_nums");
+                long totalTaps = 0;
+                if (furnitureUids != null && taps != null) {
+                    int count = Math.min(50, Math.min(furnitureUids.length(), taps.length()));
+                    for (int i = 0; i < count; i++) {
+                        Object rawTaps = taps.opt(i);
+                        if (furnitureUids.optInt(i, 0) == -1 && rawTaps instanceof Number) {
+                            double value = ((Number) rawTaps).doubleValue();
+                            if (Double.isFinite(value) && value > 0 && value == Math.floor(value)
+                                    && value <= Integer.MAX_VALUE) {
+                                totalTaps += (long) value;
+                            }
+                        }
+                    }
+                }
+                long gmPerTap = Math.max(1, roomTapHappiness(ud) / 10);
+                long payout = totalTaps * gmPerTap;
+                int balance = ud.optInt("gmoney", 5000);
+                JSONArray roomEdits = ud.optJSONArray("room_edits");
+                JSONObject room = roomEdits != null && roomEdits.length() > 0
+                        ? roomEdits.optJSONObject(0) : null;
+                int roomBalance = room != null ? room.optInt("gmoney", balance) : balance;
+                if (payout > Integer.MAX_VALUE || (long) balance + payout > Integer.MAX_VALUE
+                        || (long) roomBalance + payout > Integer.MAX_VALUE) {
+                    return makeResponse(MAIN_CMD_ADD_POOL_HAPINESS, RESPONSE_ERROR_OTHERS);
+                }
+                if (payout > 0) {
+                    addGm(ud, (int) payout);
+                    store.save(uid, ud);
+                }
+                // Online JS returns only the standard response; the pool client ignores add_gm.
                 return makeResponse(MAIN_CMD_ADD_POOL_HAPINESS);
             }
             case MAIN_CMD_PANELMISSION_SELECT: {
