@@ -85,7 +85,7 @@ jobs:
               exit 1
             fi
             if body="$(curl --fail --silent --show-error --max-time 2 "http://127.0.0.1:$port/health" 2>/dev/null)"; then
-              [[ "$body" == '{"status":"healthy","embedded":true}' ]] || {
+              jq -e '.status == "healthy" and .embedded == true' <<< "$body" >/dev/null || {
                 echo "Unexpected /health response: $body"
                 exit 1
               }
