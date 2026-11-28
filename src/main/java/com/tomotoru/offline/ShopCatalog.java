@@ -775,5 +775,6 @@ public final class ShopCatalog {
     }
     public static Setting shop(int id) { return SHOP.get(id); }
     public static Integer sellPrice(int furnitureId) { return SELL_PRICES.get(furnitureId); }
+    public static boolean isKnownFurniture(int furnitureId) { return SELL_PRICES.containsKey(furnitureId); }
     private ShopCatalog() {}
 }
