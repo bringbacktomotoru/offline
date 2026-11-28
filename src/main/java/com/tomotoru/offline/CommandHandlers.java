@@ -11,6 +11,7 @@ import org.json.JSONObject;
  */
 public final class CommandHandlers {
     public static final int RESPONSE_SUCCEED = 1;
+    public static final int RESPONSE_ERROR_OTHERS = -1;
     public static final int RESPONSE_TAKEOVER_MISS = -100;
 
     // Entrance commands
@@ -327,6 +328,12 @@ public final class CommandHandlers {
         }
         for (int i = list.length() - 1; i >= 0; i--) list.remove(i);
         for (int i = 0; i < remaining.length(); i++) list.put(remaining.get(i));
+    }
+
+    static int productShortenCost(double remaining, int secondsPerRm) {
+        if (!Double.isFinite(remaining) || remaining <= 0 || secondsPerRm <= 0) return -1;
+        double cost = Math.floor(remaining / secondsPerRm) + 1;
+        return Double.isFinite(cost) && cost <= Integer.MAX_VALUE ? (int) cost : -1;
     }
 
     private static JSONObject workData(JSONObject costume) {
@@ -918,8 +925,67 @@ public final class CommandHandlers {
                 resp.put("reward", new JSONArray());
                 return resp;
             }
+            case MAIN_CMD_PRODUCT_SHORTEN: {
+                JSONObject ud = store.load(uid);
+                int producerUid = productUid(params);
+                JSONArray list = ud != null ? ud.optJSONArray("production_list") : null;
+                JSONObject product = list != null ? findProduction(list, producerUid) : null;
+                Object rawStart = product != null ? product.opt("start_time") : null;
+                Object rawDuration = product != null ? product.opt("product_time") : null;
+                boolean validProduct = product != null
+                        && product.optInt("type", -1) == 1
+                        && product.optInt("state", -1) == 2
+                        && rawStart instanceof Number
+                        && rawDuration instanceof Number;
+                double startTime = validProduct ? ((Number) rawStart).doubleValue() : Double.NaN;
+                double productTime = validProduct ? ((Number) rawDuration).doubleValue() : Double.NaN;
+                validProduct = validProduct && Double.isFinite(startTime) && startTime >= 0
+                        && Double.isFinite(productTime) && productTime > 0;
+                if (!validProduct) {
+                    return makeResponse(MAIN_CMD_PRODUCT_SHORTEN, RESPONSE_ERROR_OTHERS);
+                }
+
+                long now = UserData.gameServerTime();
+                double remaining = startTime + productTime - now;
+                JSONObject gameRule = GameSettings.getGameRule();
+                int secondsPerRm = gameRule.optInt("shorten_product_per_sec", 180);
+                if (!(remaining > 0) || secondsPerRm <= 0) {
+                    return makeResponse(MAIN_CMD_PRODUCT_SHORTEN, RESPONSE_ERROR_OTHERS);
+                }
+                int cost = productShortenCost(remaining, secondsPerRm);
+                Object rawFree = ud.opt("freerm");
+                Object rawPaid = ud.opt("rmoney");
+                if (!(rawFree instanceof Number) || !(rawPaid instanceof Number)) {
+                    return makeResponse(MAIN_CMD_PRODUCT_SHORTEN, RESPONSE_ERROR_OTHERS);
+                }
+                double freeValue = ((Number) rawFree).doubleValue();
+                double paidValue = ((Number) rawPaid).doubleValue();
+                if (cost < 0
+                        || !Double.isFinite(freeValue) || freeValue < 0
+                        || freeValue > Integer.MAX_VALUE || freeValue != Math.floor(freeValue)
+                        || !Double.isFinite(paidValue) || paidValue < 0
+                        || paidValue > Integer.MAX_VALUE || paidValue != Math.floor(paidValue)) {
+                    return makeResponse(MAIN_CMD_PRODUCT_SHORTEN, RESPONSE_ERROR_OTHERS);
+                }
+                int freeRm = (int) freeValue;
+                int paidRm = (int) paidValue;
+                if ((long) freeRm + paidRm < cost) {
+                    return makeResponse(MAIN_CMD_PRODUCT_SHORTEN, RESPONSE_ERROR_OTHERS);
+                }
+
+                int fromFree = Math.min(freeRm, cost);
+                ud.put("freerm", freeRm - fromFree);
+                ud.put("rmoney", paidRm - (cost - fromFree));
+                // Charge for all remaining time, matching the JS server's shorten contract.
+                product.put("start_time", startTime - remaining);
+                store.save(uid, ud);
+                JSONObject resp = makeResponse(MAIN_CMD_PRODUCT_SHORTEN);
+                resp.put("uid", producerUid);
+                resp.put("rmoney", ud.optInt("rmoney", 0));
+                resp.put("freerm", ud.optInt("freerm", 0));
+                return resp;
+            }
             case MAIN_CMD_PRODUCT_LEVELUP_COMPLETE:
-            case MAIN_CMD_PRODUCT_SHORTEN:
             case MAIN_CMD_PRODUCT_DELIVER_COMPLETE:
                 return makeResponse(cmd);
             case MAIN_CMD_PRODUCT_FINISH: {
