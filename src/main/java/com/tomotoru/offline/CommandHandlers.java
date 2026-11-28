@@ -274,6 +274,74 @@ public final class CommandHandlers {
         }
         return null;
     }
+
+    private static JSONObject roomSlot(JSONObject ud, int index) {
+        JSONArray slots = ud.optJSONArray("room_slots");
+        return slots != null && index >= 0 && index < slots.length()
+                ? slots.optJSONObject(index) : null;
+    }
+
+    private static JSONArray residents(JSONObject slot) throws JSONException {
+        JSONArray list = slot.optJSONArray("reside_charas");
+        if (list == null) {
+            list = new JSONArray();
+            slot.put("reside_charas", list);
+        }
+        return list;
+    }
+
+    private static int roomId(JSONObject ud, JSONObject slot) {
+        int roomUid = slot.optInt("room_uid", -1);
+        JSONArray edits = ud.optJSONArray("room_edits");
+        if (edits != null) for (int i = 0; i < edits.length(); i++) {
+            JSONObject edit = edits.optJSONObject(i);
+            if (edit != null && edit.optInt("uid", -1) == roomUid) {
+                return edit.optInt("room_id", -1);
+            }
+        }
+        return -1;
+    }
+
+    private static boolean hasInt(JSONArray values, int value) {
+        for (int i = 0; values != null && i < values.length(); i++) {
+            if (values.optInt(i, Integer.MIN_VALUE) == value) return true;
+        }
+        return false;
+    }
+
+    private static int indexOfInt(JSONArray values, int value) {
+        for (int i = 0; values != null && i < values.length(); i++) {
+            if (values.optInt(i, Integer.MIN_VALUE) == value) return i;
+        }
+        return -1;
+    }
+
+    private static boolean validResidentAdds(JSONObject ud, int roomId, JSONArray current,
+            JSONArray adds, JSONArray removals, boolean autoAdd) {
+        Set<Integer> remainingCharacters = new HashSet<Integer>();
+        for (int i = 0; i < current.length(); i++) {
+            int id = current.optInt(i, -1);
+            int character = RoomCatalog.characterForCostume(id);
+            if (character >= 0 && !hasInt(removals, id)) remainingCharacters.add(character);
+        }
+        Set<Integer> addedCharacters = new HashSet<Integer>();
+        for (int i = 0; i < adds.length(); i++) {
+            int id = adds.optInt(i, -1);
+            int character = RoomCatalog.characterForCostume(id);
+            if (character < 0
+                    || (autoAdd ? !RoomCatalog.isReleased(ud, roomId, character) : findCostume(ud, id) == null)
+                    || remainingCharacters.contains(character)
+                    || !addedCharacters.add(character)) return false;
+        }
+        return current.length() - removals.length() + adds.length()
+                <= RoomCatalog.RESIDENT_CAPACITY;
+    }
+
+    private static void removeInts(JSONArray list, JSONArray removed) {
+        for (int i = list.length() - 1; i >= 0; i--) {
+            if (hasInt(removed, list.optInt(i, Integer.MIN_VALUE))) list.remove(i);
+        }
+    }
     private static int productUid(Object params) {
         return extractIntParam(params, "uid", -1);
     }
@@ -1470,19 +1538,106 @@ public final class CommandHandlers {
                 return resp;
             }
             case MAIN_CMD_ADD_ROOM_CHARA: {
+                JSONObject ud = UserData.loadOrCreateUser(store, uid, debug).userData;
+                int roomIndex = -1;
+                boolean autoAdd = false;
+                JSONArray adds = new JSONArray();
+                if (params instanceof JSONArray) {
+                    JSONArray wire = (JSONArray) params;
+                    if (wire.length() >= 2) {
+                        adds.put(wire.optInt(0, -1));
+                        roomIndex = wire.optInt(1, -1);
+                    }
+                } else if (params instanceof JSONObject) {
+                    autoAdd = true;
+                    JSONObject wire = (JSONObject) params;
+                    roomIndex = wire.optInt("room_index", -1);
+                    JSONArray characterIds = wire.optJSONArray("chara_ids");
+                    if (characterIds != null) {
+                        for (int i = 0; i < characterIds.length(); i++) {
+                            int costumeId = RoomCatalog.defaultCostume(characterIds.optInt(i, -1));
+                            if (costumeId < 0) return makeResponse(MAIN_CMD_ADD_ROOM_CHARA, -1);
+                            adds.put(costumeId);
+                        }
+                    }
+                }
+                JSONObject slot = roomSlot(ud, roomIndex);
+                JSONArray current = slot == null ? null : residents(slot);
+                int roomId = slot == null ? -1 : roomId(ud, slot);
+                if (current == null || adds.length() == 0
+                        || !validResidentAdds(ud, roomId, current, adds, new JSONArray(), autoAdd)) {
+                    return makeResponse(MAIN_CMD_ADD_ROOM_CHARA, -1);
+                }
+                for (int i = 0; i < adds.length(); i++) {
+                    int id = adds.getInt(i);
+                    if (autoAdd) ensureCostume(ud, id);
+                    findCostume(ud, id).put("closet_time", -1);
+                    current.put(id);
+                }
+                store.save(uid, ud);
                 JSONObject resp = makeResponse(MAIN_CMD_ADD_ROOM_CHARA);
                 resp.put("recover_health", 0);
                 return resp;
             }
             case MAIN_CMD_REMOVE_ROOM_CHARA: {
+                JSONObject ud = UserData.loadOrCreateUser(store, uid, debug).userData;
+                JSONArray wire = params instanceof JSONArray ? (JSONArray) params : new JSONArray();
+                int costumeId = wire.optInt(0, -1);
+                int roomIndex = wire.optInt(1, -1);
+                JSONObject slot = roomSlot(ud, roomIndex);
+                JSONArray current = slot == null ? null : residents(slot);
+                if (current == null || !hasInt(current, costumeId)) {
+                    return makeResponse(MAIN_CMD_REMOVE_ROOM_CHARA, -1);
+                }
+                current.remove(indexOfInt(current, costumeId));
+                JSONObject costume = findCostume(ud, costumeId);
+                long closetTime = UserData.gameServerTime();
+                if (costume != null) costume.put("closet_time", closetTime);
+                store.save(uid, ud);
                 JSONObject resp = makeResponse(MAIN_CMD_REMOVE_ROOM_CHARA);
-                resp.put("closet_time", UserData.gameServerTime());
+                resp.put("closet_time", closetTime);
                 return resp;
             }
             case MAIN_CMD_CHANGE_ROOM_CHARA: {
+                JSONObject ud = UserData.loadOrCreateUser(store, uid, debug).userData;
+                JSONArray wire = params instanceof JSONArray ? (JSONArray) params : new JSONArray();
+                JSONArray removals = wire.optJSONArray(0);
+                JSONArray adds = wire.optJSONArray(1);
+                int roomIndex = wire.optInt(2, -1);
+                JSONObject slot = roomSlot(ud, roomIndex);
+                JSONArray current = slot == null ? null : residents(slot);
+                int roomId = slot == null ? -1 : roomId(ud, slot);
+                if (removals == null || adds == null || current == null
+                        || (removals.length() == 0 && adds.length() == 0)) {
+                    return makeResponse(MAIN_CMD_CHANGE_ROOM_CHARA, -1);
+                }
+                Set<Integer> uniqueRemovals = new HashSet<Integer>();
+                for (int i = 0; i < removals.length(); i++) {
+                    int removedId = removals.optInt(i, -1);
+                    if (!hasInt(current, removedId) || !uniqueRemovals.add(removedId)) {
+                        return makeResponse(MAIN_CMD_CHANGE_ROOM_CHARA, -1);
+                    }
+                }
+                if (!validResidentAdds(ud, roomId, current, adds, removals, false)) {
+                    return makeResponse(MAIN_CMD_CHANGE_ROOM_CHARA, -1);
+                }
+                long closetTime = UserData.gameServerTime();
+                for (int i = 0; i < removals.length(); i++) {
+                    JSONObject costume = findCostume(ud, removals.optInt(i, -1));
+                    if (costume != null) costume.put("closet_time", closetTime);
+                }
+                removeInts(current, removals);
+                for (int i = 0; i < adds.length(); i++) current.put(adds.getInt(i));
+                for (int i = 0; i < adds.length(); i++) {
+                    JSONObject costume = findCostume(ud, adds.optInt(i, -1));
+                    if (costume != null) costume.put("closet_time", -1);
+                }
+                store.save(uid, ud);
+                JSONArray recovered = new JSONArray();
+                for (int i = 0; i < adds.length(); i++) recovered.put(0);
                 JSONObject resp = makeResponse(MAIN_CMD_CHANGE_ROOM_CHARA);
-                resp.put("closet_time", UserData.gameServerTime());
-                resp.put("recover_health", "[0,0]");
+                resp.put("closet_time", closetTime);
+                resp.put("recover_health", recovered.toString());
                 return resp;
             }
             case MAIN_CMD_SELL_FURNITURE: {
