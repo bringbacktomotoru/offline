@@ -166,6 +166,54 @@ public final class CommandHandlers {
         return defaultVal;
     }
 
+    private static JSONArray mails(JSONObject ud) throws JSONException {
+        JSONArray mails = ud.optJSONArray("mails");
+        if (mails == null) {
+            mails = new JSONArray();
+            ud.put("mails", mails);
+        }
+        return mails;
+    }
+
+    private static int mailId(Object params) {
+        if (params instanceof Number) return ((Number) params).intValue();
+        if (params instanceof JSONObject) {
+            JSONObject obj = (JSONObject) params;
+            for (String key : new String[] {"mail_id", "id"}) {
+                if (obj.has(key)) return obj.optInt(key, -1);
+            }
+        }
+        return -1;
+    }
+
+    private static int rangeValue(Object params, String key, int fallback) {
+        if (params instanceof JSONObject) return ((JSONObject) params).optInt(key, fallback);
+        return fallback;
+    }
+
+    private static JSONObject findMailById(JSONArray mails, int mailId) {
+        for (int i = 0; i < mails.length(); i++) {
+            JSONObject mail = mails.optJSONObject(i);
+            if (mail != null && mail.optInt("mail_id", mail.optInt("id", -1)) == mailId) return mail;
+        }
+        return null;
+    }
+
+    private static boolean mailHasItem(JSONObject mail) {
+        return mail.optBoolean("has_item", true) && mail.optInt("item_amount", 0) > 0;
+    }
+
+    private static String mailReward(JSONObject mail, int mailIndex) throws JSONException {
+        JSONArray reward = new JSONArray();
+        reward.put(mail.optInt("mail_id", mail.optInt("id", 0)));
+        reward.put(mail.optInt("item_kind", 0));
+        reward.put(mail.optInt("item_id", 0));
+        reward.put(mail.optInt("item_amount", 0));
+        reward.put(mail.optInt("item_target_id", 0));
+        if (mailIndex >= 0) reward.put(mailIndex);
+        return reward.toString();
+    }
+
     private static int extractFurnitureId(Object params) {
         if (params instanceof JSONObject) {
             JSONObject obj = (JSONObject) params;
@@ -1082,27 +1130,88 @@ public final class CommandHandlers {
                 return resp;
             }
             case MAIN_CMD_RECEIVE_NEW_MAIL: {
+                JSONObject ud = UserData.loadOrCreateUser(store, uid, debug).userData;
                 JSONObject resp = makeResponse(MAIN_CMD_RECEIVE_NEW_MAIL);
-                resp.put("mails", new JSONArray());
+                resp.put("mails", mails(ud));
+                store.save(uid, ud);
                 return resp;
             }
-            case MAIN_CMD_SET_READ_MAIL_FLAG:
-            case MAIN_CMD_DELETE_MAIL:
-                return makeResponse(MAIN_CMD_SET_READ_MAIL_FLAG);
+            case MAIN_CMD_SET_READ_MAIL_FLAG: {
+                JSONObject ud = UserData.loadOrCreateUser(store, uid, debug).userData;
+                JSONArray current = mails(ud);
+                int mailId = mailId(params);
+                JSONObject mail = findMailById(current, mailId);
+                JSONObject resp = makeResponse(MAIN_CMD_SET_READ_MAIL_FLAG);
+                if (mail != null) {
+                    mail.put("is_read", true);
+                    store.save(uid, ud);
+                }
+                return resp;
+            }
+            case MAIN_CMD_DELETE_MAIL: {
+                JSONObject ud = UserData.loadOrCreateUser(store, uid, debug).userData;
+                JSONArray current = mails(ud);
+                int mailId = mailId(params);
+                for (int i = 0; i < current.length(); i++) {
+                    JSONObject mail = current.optJSONObject(i);
+                    if (mail != null && mail.optInt("mail_id", mail.optInt("id", -1)) == mailId) {
+                        current.remove(i);
+                        break;
+                    }
+                }
+                store.save(uid, ud);
+                return makeResponse(MAIN_CMD_DELETE_MAIL);
+            }
 
             case MAIN_CMD_RECEIVE_MAIL_ITEM: {
+                JSONObject ud = UserData.loadOrCreateUser(store, uid, debug).userData;
+                JSONArray current = mails(ud);
                 JSONObject resp = makeResponse(MAIN_CMD_RECEIVE_MAIL_ITEM);
-                resp.put("reward", "[0,0,0,100,0]");
+                String reward = "";
+                int mailId = mailId(params);
+                JSONObject mail = findMailById(current, mailId);
+                if (mail != null && mailHasItem(mail)) {
+                    reward = mailReward(mail, -1);
+                    mail.put("has_item", false);
+                    mail.put("is_read", true);
+                    store.save(uid, ud);
+                }
+                resp.put("reward", reward);
                 return resp;
             }
             case MAIN_CMD_RECEIVE_ALL_MAIL_ITEM: {
+                JSONObject ud = UserData.loadOrCreateUser(store, uid, debug).userData;
+                JSONArray current = mails(ud);
+                int start = rangeValue(params, "start_idx", 0);
+                int end = rangeValue(params, "end_idx", current.length() - 1);
+                JSONArray rewards = new JSONArray();
+                for (int i = Math.max(0, start); i <= Math.min(end, current.length() - 1); i++) {
+                    JSONObject mail = current.optJSONObject(i);
+                    if (mail == null || !mailHasItem(mail)) continue;
+                    rewards.put(mailReward(mail, i));
+                    mail.put("has_item", false);
+                    mail.put("is_read", true);
+                }
+                if (rewards.length() > 0) store.save(uid, ud);
                 JSONObject resp = makeResponse(MAIN_CMD_RECEIVE_ALL_MAIL_ITEM);
-                resp.put("rewards", new JSONArray());
+                resp.put("rewards", rewards);
                 return resp;
             }
             case MAIN_CMD_DELETE_MAILS: {
+                JSONObject ud = UserData.loadOrCreateUser(store, uid, debug).userData;
+                JSONArray current = mails(ud);
+                int start = rangeValue(params, "start_idx", 0);
+                int end = rangeValue(params, "end_idx", current.length() - 1);
+                JSONArray deleted = new JSONArray();
+                for (int i = Math.min(end, current.length() - 1); i >= Math.max(0, start); i--) {
+                    JSONObject mail = current.optJSONObject(i);
+                    if (mail == null || mailHasItem(mail)) continue;
+                    current.remove(i);
+                    deleted.put(i);
+                }
+                if (deleted.length() > 0) store.save(uid, ud);
                 JSONObject resp = makeResponse(MAIN_CMD_DELETE_MAILS);
-                resp.put("idxes", new JSONArray());
+                resp.put("idxes", deleted);
                 return resp;
             }
             case MAIN_CMD_CHARA_MOTION_REWARD:

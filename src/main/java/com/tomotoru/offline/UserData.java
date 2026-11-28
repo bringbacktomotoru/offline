@@ -357,7 +357,24 @@ public final class UserData {
         out.put(0);
 
         // 13. MailData list
-        out.put(0);
+        JSONArray mails = ud.optJSONArray("mails");
+        int mailLen = mails != null ? mails.length() : 0;
+        out.put(mailLen);
+        for (int i = 0; i < mailLen; i++) {
+            JSONObject mail = mails.optJSONObject(i);
+            if (mail == null) mail = new JSONObject();
+            out.put(mail.optInt("mail_id", mail.optInt("id", -1)));
+            out.put(mail.optLong("limit_time", 0L));
+            out.put(mail.optInt("message_type", 0));
+            out.put(mail.optString("title", ""));
+            out.put(mail.optString("message", ""));
+            out.put(mail.optInt("item_kind", 0));
+            out.put(mail.optInt("item_id", 0));
+            out.put(mail.optInt("item_amount", 0));
+            out.put(mail.optInt("item_target_id", 0));
+            out.put(mail.optBoolean("is_read", mail.optBoolean("read_flag", false)));
+            out.put(mail.optBoolean("has_item", true));
+        }
 
         // 14. CharacterData list
         JSONArray characters = ud.optJSONArray("characters");
