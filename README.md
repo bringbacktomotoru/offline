@@ -84,8 +84,8 @@ python -m pytest -v tests/test_embedded_java_server.py
   confirm startup with `GET http://127.0.0.1:18080/health`.
 - The desktop JVM build cannot compile Android-only classes without Android
   SDK classes; exclude them as CI does.
-- See the [project wiki](https://github.com/bringbacktomotoru/offline/wiki)
-  for architecture, routes, persistence, and known limitations.
+- See `AGENTS.md` and the source under `src/` for architecture, routes, and
+  persistence details.
 
 ## Related projects
 
