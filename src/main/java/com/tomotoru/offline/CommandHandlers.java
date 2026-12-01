@@ -726,7 +726,7 @@ public final class CommandHandlers {
 
             case MAIN_CMD_CLIENT_REPORT:
             case MAIN_CMD_REGISTER_TOKEN:
-                return makeResponse(MAIN_CMD_CLIENT_REPORT);
+                return makeResponse(cmd);
 
             case MAIN_CMD_END_TUTORIAL: {
                 JSONObject ud = UserData.loadOrCreateUser(store, uid, debug).userData;
