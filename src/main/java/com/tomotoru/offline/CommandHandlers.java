@@ -6,6 +6,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
+import java.util.Iterator;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -213,13 +214,158 @@ public final class CommandHandlers {
 
     private static String mailReward(JSONObject mail, int mailIndex) throws JSONException {
         JSONArray reward = new JSONArray();
-        reward.put(mail.optInt("mail_id", mail.optInt("id", 0)));
+        reward.put(mail.optInt("item_kind", 0) == MAIL_KIND_FURNITURE
+                ? mail.optInt("_furniture_reward_uid", 0)
+                : mail.optInt("mail_id", mail.optInt("id", 0)));
         reward.put(mail.optInt("item_kind", 0));
         reward.put(mail.optInt("item_id", 0));
         reward.put(mail.optInt("item_amount", 0));
         reward.put(mail.optInt("item_target_id", 0));
         if (mailIndex >= 0) reward.put(mailIndex);
         return reward.toString();
+    }
+
+    private static JSONArray mailListForWire(JSONArray stored) throws JSONException {
+        JSONArray visible = new JSONArray();
+        for (int i = 0; i < stored.length(); i++) {
+            JSONObject mail = stored.optJSONObject(i);
+            if (mail == null) {
+                visible.put(stored.opt(i));
+                continue;
+            }
+            JSONObject wireMail = new JSONObject();
+            for (Iterator<String> keys = mail.keys(); keys.hasNext();) {
+                String key = keys.next();
+                if (!"claimed_at".equals(key) && !"_furniture_reward_uid".equals(key)) wireMail.put(key, mail.get(key));
+            }
+            visible.put(wireMail);
+        }
+        return visible;
+    }
+
+    private static boolean canReplayMailReward(JSONObject mail, long now) {
+        Object claimedAtValue = mail.opt("claimed_at");
+        if (!(claimedAtValue instanceof Number)
+                || mail.optInt("item_amount", 0) <= 0) return false;
+        long claimedAt = ((Number) claimedAtValue).longValue();
+        return claimedAt > 0 && now >= claimedAt && now - claimedAt < 600;
+    }
+
+    private static boolean canReplayMail(JSONObject mail, long now) {
+        return canReplayMailReward(mail, now)
+                && (mail.optInt("item_kind", 0) != MAIL_KIND_FURNITURE
+                        || mail.optInt("_furniture_reward_uid", -1) >= 0);
+    }
+
+    // Tipos de ítem de recompensa del correo, igual que el cliente (Constants.sk.sq).
+    // No son los SHOP_ITEM_TYPE_*; son los ITEM_TYPE_* de addRewardItems.
+    private static final int MAIL_KIND_GM = 3;
+    private static final int MAIL_KIND_FREERM = 2;
+    private static final int MAIL_KIND_COSTUME = 4;
+    private static final int MAIL_KIND_FURNITURE = 5;
+    private static final int MAIL_KIND_ITEM = 8;
+    private static final int MAIL_KIND_MOTION = 9;
+    private static final int MAIL_KIND_HEALTH = 10;
+    private static final int MAIL_KIND_COSTUME_EXP = 11;
+    private static final int MAIL_KIND_FURNITURE_EXP = 12;
+
+    /**
+     * Aplica la recompensa adjunta de un correo al userdata una sola vez.
+     * El llamador cambia has_item y guarda en la misma sección sincronizada, para
+     * que la recompensa no se duplique ni se pierda al recargar el userdata.
+     * <p>
+     * Mapea item_kind igual que UserData.sk.sq addRewardItems:
+     * GM→gmoney, FREERM→freerm, ITEM→items[id]+=num, COSTUME→ensureCostume,
+     * FURNITURE→nuevo uid + furnitures (room target), MOTION→characters[target].motions,
+     * COSTUME_EXP/FURNITURE_EXP→exp del target, HEALTH→salud del traje target.
+     */
+    private static void applyMailReward(JSONObject ud, JSONObject mail) throws JSONException {
+        int kind = mail.optInt("item_kind", 0);
+        int id = mail.optInt("item_id", 0);
+        int amount = mail.optInt("item_amount", 0);
+        int targetId = mail.optInt("item_target_id", 0);
+
+        switch (kind) {
+            case MAIL_KIND_GM:
+                addGm(ud, amount);
+                break;
+            case MAIL_KIND_FREERM:
+                ud.put("freerm", ud.optInt("freerm", 100) + amount);
+                break;
+            case MAIL_KIND_ITEM: {
+                JSONObject items = ud.optJSONObject("items");
+                if (items == null) { items = new JSONObject(); ud.put("items", items); }
+                items.put(String.valueOf(id), items.optInt(String.valueOf(id), 0) + amount);
+                break;
+            }
+            case MAIL_KIND_COSTUME:
+                ensureCostume(ud, id);
+                break;
+            case MAIL_KIND_FURNITURE: {
+                JSONArray furnitures = ud.optJSONArray("furnitures");
+                if (furnitures == null) { furnitures = new JSONArray(); ud.put("furnitures", furnitures); }
+                int rewardUid = mail.optInt("_furniture_reward_uid", -1);
+                if (rewardUid < 0) break;
+                JSONObject f = new JSONObject();
+                f.put("furniture_id", id);
+                f.put("uid", rewardUid);
+                f.put("exp", 0);
+                f.put("level", 1);
+                f.put("current_view_index", 0);
+                f.put("product_type", 0);
+                f.put("room_id", targetId > 0 ? targetId : 1);
+                furnitures.put(f);
+                break;
+            }
+            case MAIL_KIND_MOTION: {
+                JSONArray characters = ud.optJSONArray("characters");
+                if (characters != null) {
+                    for (int i = 0; i < characters.length(); i++) {
+                        JSONObject ch = characters.optJSONObject(i);
+                        if (ch != null && ch.optInt("id", -1) == targetId) {
+                            JSONArray motions = ch.optJSONArray("motions");
+                            if (motions == null) { motions = new JSONArray(); ch.put("motions", motions); }
+                            boolean found = false;
+                            for (int j = 0; j < motions.length(); j++) if (motions.optInt(j) == id) found = true;
+                            if (!found) motions.put(id);
+                            break;
+                        }
+                    }
+                }
+                break;
+            }
+            case MAIL_KIND_HEALTH: {
+                JSONObject costume = findCostume(ud, targetId);
+                if (costume != null) {
+                    int max = maxCostumeHealth(costume);
+                    costume.put("health", Math.min(max, costume.optInt("health", 0) + amount));
+                }
+                break;
+            }
+            case MAIL_KIND_COSTUME_EXP: {
+                JSONObject costume = findCostume(ud, targetId);
+                if (costume != null) {
+                    costume.put("exp", costume.optInt("exp", 0) + amount);
+                }
+                break;
+            }
+            case MAIL_KIND_FURNITURE_EXP: {
+                JSONArray furnitures = ud.optJSONArray("furnitures");
+                if (furnitures != null) {
+                    for (int i = 0; i < furnitures.length(); i++) {
+                        JSONObject f = furnitures.optJSONObject(i);
+                        if (f != null && f.optInt("uid", -1) == targetId) {
+                            f.put("exp", f.optInt("exp", 0) + amount);
+                            break;
+                        }
+                    }
+                }
+                break;
+            }
+            default:
+                // Tipos de correo no soportados por el servidor: ignorar silenciosamente.
+                break;
+        }
     }
 
     private static int extractFurnitureId(Object params) {
@@ -314,6 +460,96 @@ public final class CommandHandlers {
             if (values.optInt(i, Integer.MIN_VALUE) == value) return i;
         }
         return -1;
+    }
+
+    private static Integer layoutInteger(Object value, boolean allowNegative) {
+        if (!(value instanceof Number)) return null;
+        double number = ((Number) value).doubleValue();
+        if (!Double.isFinite(number) || number != Math.rint(number)
+                || number < (allowNegative ? Integer.MIN_VALUE : 0)
+                || number > Integer.MAX_VALUE) return null;
+        return Integer.valueOf((int) number);
+    }
+
+    private static Double layoutCoordinate(Object value) {
+        if (!(value instanceof Number)) return null;
+        double number = ((Number) value).doubleValue();
+        return Double.isFinite(number) ? Double.valueOf(number) : null;
+    }
+
+    private static boolean handleFurnitureLayout(JsonStore store, Object params, String uid,
+            boolean debug, boolean remove) throws JSONException {
+        if (!(params instanceof JSONArray)) return false;
+        JSONArray args = (JSONArray) params;
+        if (args.length() != (remove ? 2 : 7)) return false;
+        Integer furnitureUid = layoutInteger(args.opt(0), false);
+        Integer roomIndex = layoutInteger(args.opt(1), false);
+        Integer angle = remove ? null : layoutInteger(args.opt(5), true);
+        Double x = remove ? null : layoutCoordinate(args.opt(2));
+        Double y = remove ? null : layoutCoordinate(args.opt(3));
+        Double z = remove ? null : layoutCoordinate(args.opt(4));
+        Integer view = remove ? null : layoutInteger(args.opt(6), false);
+        if (furnitureUid == null || roomIndex == null
+                || (!remove && (angle == null || x == null || y == null || z == null || view == null))) {
+            return false;
+        }
+
+        JSONObject ud = UserData.loadOrCreateUser(store, uid, debug).userData;
+        JSONObject slot = roomSlot(ud, roomIndex.intValue());
+        if (slot == null) return false;
+        int roomUid = slot.optInt("room_uid", -1);
+        JSONArray rooms = ud.optJSONArray("room_edits");
+        JSONObject room = null;
+        if (rooms != null) for (int i = 0; i < rooms.length(); i++) {
+            JSONObject candidate = rooms.optJSONObject(i);
+            if (candidate != null && candidate.optInt("uid", -1) == roomUid) {
+                room = candidate;
+                break;
+            }
+        }
+        if (room == null) return false;
+
+        JSONArray furnitures = ud.optJSONArray("furnitures");
+        JSONObject furniture = null;
+        if (furnitures != null) for (int i = 0; i < furnitures.length(); i++) {
+            JSONObject candidate = furnitures.optJSONObject(i);
+            if (candidate == null || candidate.optInt("uid", -1) != furnitureUid.intValue()) continue;
+            int assignedRoom = candidate.has("room_id")
+                    ? candidate.optInt("room_id", 1) : candidate.optInt("room_idx", 1);
+            if (assignedRoom == roomUid) furniture = candidate;
+            break;
+        }
+        if (furniture == null) return false;
+
+        JSONArray layouts = room.optJSONArray("layouts");
+        if (layouts == null) {
+            layouts = new JSONArray();
+            room.put("layouts", layouts);
+        }
+        boolean wasPlaced = false;
+        for (int i = layouts.length() - 1; i >= 0; i--) {
+            JSONArray layout = layouts.optJSONArray(i);
+            Integer placedUid = layout != null && layout.length() > 0
+                    ? layoutInteger(layout.opt(0), false) : null;
+            if (placedUid != null && placedUid.intValue() == furnitureUid.intValue()) {
+                layouts.remove(i);
+                wasPlaced = true;
+            }
+        }
+        if (remove) {
+            if (wasPlaced) store.save(uid, ud);
+            return true;
+        }
+        JSONArray layout = new JSONArray();
+        layout.put(furnitureUid);
+        layout.put(x);
+        layout.put(y);
+        layout.put(z);
+        layout.put(angle);
+        layouts.put(layout);
+        furniture.put("current_view_index", view);
+        store.save(uid, ud);
+        return true;
     }
 
     private static boolean validResidentAdds(JSONObject ud, int roomId, JSONArray current,
@@ -1382,35 +1618,128 @@ public final class CommandHandlers {
                 return resp;
             }
             case MAIN_CMD_LAYOUT_EDIT:
-            case MAIN_CMD_LAYOUT_REMOVE:
-                return makeResponse(cmd);
+            case MAIN_CMD_LAYOUT_REMOVE: {
+                boolean success = handleFurnitureLayout(store, params, uid, debug,
+                        cmd == MAIN_CMD_LAYOUT_REMOVE);
+                return makeResponse(cmd, success ? RESPONSE_SUCCEED : RESPONSE_ERROR_OTHERS);
+            }
 
             case MAIN_CMD_LAYOUT_BUY:
             case MAIN_CMD_LAYOUT_BUY_NO_DELIVER: {
+                if (!(params instanceof JSONArray)) {
+                    return makeResponse(cmd, RESPONSE_ERROR_OTHERS);
+                }
+                JSONArray args = (JSONArray) params;
+                if (args.length() != 6) return makeResponse(cmd, RESPONSE_ERROR_OTHERS);
+                Integer shopIdValue = layoutInteger(args.opt(0), false);
+                Integer roomIndexValue = layoutInteger(args.opt(1), false);
+                Double x = layoutCoordinate(args.opt(2));
+                Double y = layoutCoordinate(args.opt(3));
+                Double z = layoutCoordinate(args.opt(4));
+                Integer angle = layoutInteger(args.opt(5), true);
+                if (shopIdValue == null || roomIndexValue == null || x == null || y == null
+                        || z == null || angle == null) {
+                    return makeResponse(cmd, RESPONSE_ERROR_OTHERS);
+                }
+
                 JSONObject ud = UserData.loadOrCreateUser(store, uid, debug).userData;
-                long now = UserData.gameServerTime();
-                int buyUid = allocUid(ud);
-                int furnId = extractFurnitureId(params);
+                int shopId = shopIdValue.intValue();
+                int roomIndex = roomIndexValue.intValue();
+                ShopCatalog.Setting setting = ShopCatalog.shop(shopId);
+                JSONObject invalid = makeResponse(cmd, RESPONSE_ERROR_OTHERS);
+                if (setting == null || setting.type != 1
+                        || (setting.priceType != 0 && setting.priceType != 1)
+                        || setting.price < 0) return invalid;
+
+                JSONArray slots = ud.optJSONArray("room_slots");
+                JSONObject slot = slots != null && roomIndex < slots.length()
+                        ? slots.optJSONObject(roomIndex) : null;
+                int roomUid = slot != null ? slot.optInt("room_uid", -1) : -1;
+                JSONArray roomEdits = ud.optJSONArray("room_edits");
+                JSONObject room = null;
+                int roomEditIndex = -1;
+                if (roomUid >= 0 && roomEdits != null) {
+                    for (int i = 0; i < roomEdits.length(); i++) {
+                        JSONObject candidate = roomEdits.optJSONObject(i);
+                        if (candidate != null && candidate.optInt("uid", -1) == roomUid) {
+                            room = candidate;
+                            roomEditIndex = i;
+                            break;
+                        }
+                    }
+                }
+                if (room == null || (setting.roomId > 0 && setting.roomId != roomUid)) return invalid;
+
                 JSONArray furns = ud.optJSONArray("furnitures");
+                int furnitureCount = furns == null ? 0 : furns.length();
+                if (furnitureCount >= 1000) return invalid;
+                JSONObject records = ud.optJSONObject("purchase_records");
+                int purchased = records == null ? 0 : records.optInt(String.valueOf(shopId), 0);
+                if (setting.limit >= 0 && purchased >= setting.limit) return invalid;
+
+                boolean firstRoom = roomEditIndex == 0;
+                int roomGm = room.has("gmoney") ? room.optInt("gmoney", 0)
+                        : (firstRoom ? ud.optInt("gmoney", 0) : 0);
+                int freeRm = ud.optInt("freerm", 0);
+                int rmoney = ud.optInt("rmoney", 0);
+                if (roomGm < 0) roomGm = 0;
+                if (freeRm < 0) freeRm = 0;
+                if (rmoney < 0) rmoney = 0;
+                int spendGm = Math.min(roomGm, setting.price);
+                int left = setting.price - spendGm;
+                int spendFreeRm = Math.min(freeRm, left);
+                left -= spendFreeRm;
+                int spendRm = Math.min(rmoney, left);
+                left -= spendRm;
+                if (left != 0) return invalid;
+
+                // All validation is complete; only now mutate currencies and inventory.
+                if (spendGm > 0) {
+                    int newRoomGm = roomGm - spendGm;
+                    room.put("gmoney", newRoomGm);
+                    if (firstRoom) ud.put("gmoney", newRoomGm);
+                }
+                if (spendFreeRm > 0) ud.put("freerm", freeRm - spendFreeRm);
+                if (spendRm > 0) ud.put("rmoney", rmoney - spendRm);
                 if (furns == null) {
                     furns = new JSONArray();
                     ud.put("furnitures", furns);
                 }
+                int buyUid = allocUid(ud);
                 JSONObject f = new JSONObject();
-                f.put("furniture_id", furnId);
+                f.put("furniture_id", setting.itemId);
                 f.put("uid", buyUid);
                 f.put("exp", 0);
                 f.put("level", 1);
                 f.put("current_view_index", 0);
                 f.put("product_type", 0);
-                f.put("room_id", 1);
+                f.put("room_id", roomUid);
                 furns.put(f);
+                JSONArray layouts = room.optJSONArray("layouts");
+                if (layouts == null) {
+                    layouts = new JSONArray();
+                    room.put("layouts", layouts);
+                }
+                JSONArray layout = new JSONArray();
+                layout.put(buyUid);
+                layout.put(x);
+                layout.put(y);
+                layout.put(z);
+                layout.put(angle);
+                layouts.put(layout);
+                if (setting.limit > 0) {
+                    if (records == null) {
+                        records = new JSONObject();
+                        ud.put("purchase_records", records);
+                    }
+                    records.put(String.valueOf(shopId), purchased + 1);
+                }
                 store.save(uid, ud);
 
                 JSONObject resp = makeResponse(cmd);
                 resp.put("buy_uid", buyUid);
                 if (cmd == MAIN_CMD_LAYOUT_BUY) {
-                    resp.put("deliver_start_time", now);
+                    resp.put("deliver_start_time", UserData.gameServerTime());
                     resp.put("product_time", 180);
                 }
                 return resp;
@@ -1917,7 +2246,7 @@ public final class CommandHandlers {
             case MAIN_CMD_RECEIVE_NEW_MAIL: {
                 JSONObject ud = UserData.loadOrCreateUser(store, uid, debug).userData;
                 JSONObject resp = makeResponse(MAIN_CMD_RECEIVE_NEW_MAIL);
-                resp.put("mails", mails(ud));
+                resp.put("mails", mailListForWire(mails(ud)));
                 store.save(uid, ud);
                 return resp;
             }
@@ -1956,10 +2285,17 @@ public final class CommandHandlers {
                 int mailId = mailId(params);
                 JSONObject mail = findMailById(current, mailId);
                 if (mail != null && mailHasItem(mail)) {
+                    if (mail.optInt("item_kind", 0) == MAIL_KIND_FURNITURE) {
+                        mail.put("_furniture_reward_uid", allocUid(ud));
+                    }
                     reward = mailReward(mail, -1);
+                    applyMailReward(ud, mail);
+                    mail.put("claimed_at", UserData.gameServerTime());
                     mail.put("has_item", false);
                     mail.put("is_read", true);
                     store.save(uid, ud);
+                } else if (mail != null && canReplayMail(mail, UserData.gameServerTime())) {
+                    reward = mailReward(mail, -1);
                 }
                 resp.put("reward", reward);
                 return resp;
@@ -1970,14 +2306,25 @@ public final class CommandHandlers {
                 int start = rangeValue(params, "start_idx", 0);
                 int end = rangeValue(params, "end_idx", current.length() - 1);
                 JSONArray rewards = new JSONArray();
+                boolean newlyClaimed = false;
                 for (int i = Math.max(0, start); i <= Math.min(end, current.length() - 1); i++) {
                     JSONObject mail = current.optJSONObject(i);
-                    if (mail == null || !mailHasItem(mail)) continue;
-                    rewards.put(mailReward(mail, i));
-                    mail.put("has_item", false);
-                    mail.put("is_read", true);
+                    if (mail == null) continue;
+                    if (mailHasItem(mail)) {
+                        if (mail.optInt("item_kind", 0) == MAIL_KIND_FURNITURE) {
+                            mail.put("_furniture_reward_uid", allocUid(ud));
+                        }
+                        rewards.put(mailReward(mail, i));
+                        applyMailReward(ud, mail);
+                        mail.put("claimed_at", UserData.gameServerTime());
+                        mail.put("has_item", false);
+                        mail.put("is_read", true);
+                        newlyClaimed = true;
+                    } else if (canReplayMail(mail, UserData.gameServerTime())) {
+                        rewards.put(mailReward(mail, i));
+                    }
                 }
-                if (rewards.length() > 0) store.save(uid, ud);
+                if (newlyClaimed) store.save(uid, ud);
                 JSONObject resp = makeResponse(MAIN_CMD_RECEIVE_ALL_MAIL_ITEM);
                 resp.put("rewards", rewards);
                 return resp;

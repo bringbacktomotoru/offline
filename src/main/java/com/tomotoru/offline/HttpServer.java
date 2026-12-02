@@ -248,7 +248,13 @@ public class HttpServer {
 
         if ("/app_kitty/entrance".equals(path)) {
             JSONObject req = parsePayload(contentType, body);
-            JSONObject result = CommandHandlers.handleEntrance(store, req, debug);
+            JSONObject result;
+            try {
+                result = CommandHandlers.handleEntrance(store, req, debug);
+            } catch (JsonStore.StorageException e) {
+                sendEncrypted(out, storageFailureResponse(req.optInt("cmd", 0)));
+                return;
+            }
             String sid = result.optString("sessionId", "");
             String uid = result.optString("uuid", req.optString("uuid", ""));
             if (sid.length() > 0 && uid.length() > 0) {
@@ -273,7 +279,13 @@ public class HttpServer {
             if (cmdParams == null || cmdParams == JSONObject.NULL) {
                 cmdParams = new JSONObject();
             }
-            JSONObject result = CommandHandlers.handleMain(store, cmd, cmdParams, uid, debug);
+            JSONObject result;
+            try {
+                result = CommandHandlers.handleMain(store, cmd, cmdParams, uid, debug);
+            } catch (JsonStore.StorageException e) {
+                sendEncrypted(out, storageFailureResponse(cmd));
+                return;
+            }
             sendEncrypted(out, result);
             return;
         }
@@ -365,6 +377,14 @@ public class HttpServer {
         arr.put(resultObj);
         String encoded = SakanaCrypto.encryptJson(arr.toString());
         sendText(out, 200, "OK", "text/plain", encoded);
+    }
+
+    private static JSONObject storageFailureResponse(int cmd) throws org.json.JSONException {
+        JSONObject response = new JSONObject();
+        response.put("cmd", cmd);
+        response.put("ret", -5);
+        response.put("server_time", UserData.gameServerTime());
+        return response;
     }
 
     private static void sendJson(

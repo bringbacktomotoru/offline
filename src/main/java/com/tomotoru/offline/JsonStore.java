@@ -13,6 +13,16 @@ import org.json.JSONObject;
  * Mirrors tools/server/persistence/json_store.py.
  */
 public class JsonStore {
+    public static final class StorageException extends IllegalStateException {
+        public StorageException(String message) {
+            super(message);
+        }
+
+        public StorageException(String message, Throwable cause) {
+            super(message, cause);
+        }
+    }
+
     private static final Charset UTF8 = Charset.forName("UTF-8");
     private final File baseDir;
 
@@ -42,8 +52,22 @@ public class JsonStore {
 
     public synchronized JSONObject load(String key) {
         File file = fileForKey(key);
-        if (!file.isFile()) {
+        if (!file.exists()) {
+            return loadBackup(file);
+        }
+        return loadFile(file);
+    }
+
+    private JSONObject loadBackup(File file) {
+        return loadFile(new File(file.getParentFile(), file.getName() + ".bak"));
+    }
+
+    private JSONObject loadFile(File file) {
+        if (!file.exists()) {
             return null;
+        }
+        if (!file.isFile()) {
+            throw new StorageException("Stored data is not a regular file");
         }
         FileInputStream fis = null;
         try {
@@ -56,7 +80,7 @@ public class JsonStore {
             }
             return new JSONObject(new String(baos.toByteArray(), UTF8));
         } catch (Exception e) {
-            return null;
+            throw new StorageException("Unable to read stored data", e);
         } finally {
             if (fis != null) {
                 try {
@@ -68,25 +92,50 @@ public class JsonStore {
     }
 
     public synchronized void save(String key, JSONObject data) {
-        if (!baseDir.exists()) {
-            baseDir.mkdirs();
-        }
         File target = fileForKey(key);
-        File tmp = new File(baseDir, target.getName() + ".tmp");
+        File backup = new File(baseDir, target.getName() + ".bak");
+        File tmp = null;
         FileOutputStream fos = null;
         try {
+            if (!baseDir.exists() && !baseDir.mkdirs() && !baseDir.isDirectory()) {
+                throw persistenceFailure();
+            }
+            if (target.exists() && !target.isFile()) {
+                throw persistenceFailure();
+            }
+            tmp = File.createTempFile(target.getName() + ".", ".tmp", baseDir);
             fos = new FileOutputStream(tmp);
             fos.write(data.toString().getBytes(UTF8));
             fos.getFD().sync();
             fos.close();
             fos = null;
-            if (!tmp.renameTo(target)) {
-                // Fallback on filesystems where renameTo fails over existing file
-                target.delete();
-                tmp.renameTo(target);
+
+            if (rename(tmp, target)) {
+                deleteBestEffort(backup);
+                return;
             }
+
+            if (!target.exists()) {
+                throw persistenceFailure();
+            }
+            if (!target.isFile() || backup.exists()) {
+                throw persistenceFailure();
+            }
+            if (!rename(target, backup)) {
+                throw persistenceFailure();
+            }
+            if (rename(tmp, target)) {
+                deleteBestEffort(backup);
+                return;
+            }
+            if (!rename(backup, target)) {
+                throw persistenceFailure();
+            }
+            throw persistenceFailure();
+        } catch (StorageException e) {
+            throw e;
         } catch (Exception e) {
-            tmp.delete();
+            throw persistenceFailure();
         } finally {
             if (fos != null) {
                 try {
@@ -94,6 +143,26 @@ public class JsonStore {
                 } catch (IOException ignored) {
                 }
             }
+            if (tmp != null) {
+                deleteBestEffort(tmp);
+            }
         }
+    }
+
+    boolean rename(File source, File target) {
+        return source.renameTo(target);
+    }
+
+    private static void deleteBestEffort(File file) {
+        try {
+            if (file.exists()) {
+                file.delete();
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    private static StorageException persistenceFailure() {
+        return new StorageException("Unable to persist stored data");
     }
 }
