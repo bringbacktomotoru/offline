@@ -268,12 +268,25 @@ public class HttpServer {
             JSONObject req = parsePayload(contentType, body);
             int cmd = req.optInt("cmd", 900);
             String sid = req.optString("sid", "");
-            String uid = sessions.get(sid);
-            if (uid == null || uid.length() == 0) {
-                uid = req.optString("uuid", "default");
+            String uid = null;
+            if (sid != null && sid.length() > 0) {
+                uid = sessions.get(sid);
                 if (uid == null || uid.length() == 0) {
-                    uid = "default";
+                    if (!debug) {
+                        JSONObject closed = new JSONObject();
+                        closed.put("cmd", cmd);
+                        closed.put("ret", CommandHandlers.RESPONSE_SESSION_CLOSED);
+                        closed.put("server_time", UserData.gameServerTime());
+                        sendEncrypted(out, closed);
+                        return;
+                    }
+                    uid = req.optString("uuid", "default");
                 }
+            } else {
+                uid = req.optString("uuid", "default");
+            }
+            if (uid == null || uid.length() == 0) {
+                uid = "default";
             }
             Object cmdParams = req.has("params") ? req.opt("params") : new JSONObject();
             if (cmdParams == null || cmdParams == JSONObject.NULL) {
@@ -297,7 +310,7 @@ public class HttpServer {
             }
             JSONObject resp = new JSONObject();
             resp.put("ret", CommandHandlers.RESPONSE_SUCCEED);
-            resp.put("server_time", System.currentTimeMillis() / 1000L);
+            resp.put("server_time", UserData.gameServerTime());
             sendEncrypted(out, resp);
             return;
         }

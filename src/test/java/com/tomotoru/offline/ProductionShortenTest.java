@@ -27,10 +27,10 @@ public final class ProductionShortenTest {
         product.put("state", state);
         product.put("start_time", startTime);
         product.put("product_time", productTime);
-        product.put("costume_id_list", new JSONArray().put(109001).toString());
+        product.put("costume_id_list", new JSONArray().put(109001));
         product.put("room_index", 0);
-        product.put("reward_states", "[0,1,2,3]");
-        user.put("production_list", new JSONArray().put(product));
+        product.put("reward_states", new JSONArray().put(0).put(1).put(2).put(3));
+        user.getJSONArray("furnitures").getJSONObject(0).put("product", product);
         store.save(uid, user);
         return store;
     }
@@ -42,7 +42,7 @@ public final class ProductionShortenTest {
     }
 
     private static JSONObject storedProduct(JsonStore store, String uid) {
-        return store.load(uid).getJSONArray("production_list").getJSONObject(0);
+        return store.load(uid).getJSONArray("furnitures").getJSONObject(0).getJSONObject("product");
     }
 
     private static void assertUnchanged(JsonStore store, String uid, String before) {
@@ -70,7 +70,7 @@ public final class ProductionShortenTest {
         JSONObject shortened = storedProduct(successStore, successUid);
         check(shortened.optInt("state") == 2
                         && shortened.optInt("product_time") == 181
-                        && shortened.optString("reward_states").equals("[0,1,2,3]"),
+                        && shortened.getJSONArray("reward_states").toString().equals("[0,1,2,3]"),
                 "shortening preserves active product state and reward data");
         long newFinishTime = shortened.optLong("start_time") + shortened.optLong("product_time");
         check(newFinishTime <= success.optLong("server_time")

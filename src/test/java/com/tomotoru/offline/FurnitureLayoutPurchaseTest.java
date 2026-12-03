@@ -63,8 +63,9 @@ public final class FurnitureLayoutPurchaseTest {
             int buyUid = response.getInt("buy_uid");
             check(purchased.getInt("uid") == buyUid && purchased.getInt("furniture_id") == 10806
                     && purchased.getInt("room_id") == 1, "catalog furniture and room ownership persist");
-            JSONArray layout = reloaded.getJSONArray("room_edits").getJSONObject(0)
-                    .getJSONArray("layouts").getJSONArray(0);
+            JSONArray firstRoomLayouts = reloaded.getJSONArray("room_edits").getJSONObject(0)
+                    .getJSONArray("layouts");
+            JSONArray layout = firstRoomLayouts.getJSONArray(firstRoomLayouts.length() - 1);
             check(layout.length() == 5 && layout.getInt(0) == buyUid
                     && layout.getDouble(1) == 1.25 && layout.getDouble(2) == -2.5
                     && layout.getDouble(3) == 3.75 && layout.getInt(4) == -45,

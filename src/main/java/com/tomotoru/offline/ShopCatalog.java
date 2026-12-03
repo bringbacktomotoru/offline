@@ -451,6 +451,20 @@ public final class ShopCatalog {
         add(shop, 2436, 6, 3, 500000, 1, -1, 1, 105, 1);
         add(shop, 2437, 6, 7, 500000, 1, -1, 1, 105, 1);
         add(shop, 2438, 6, 1, 500000, 1, -1, 1, 105, 1);
+        // SHOP_ITEM_TYPE_ROOM (type = 3) from shop.conf.sq
+        add(shop, 4001, 3, 1, 0, 1, -1, 1, -1, 1);
+        add(shop, 4002, 3, 2, 0, 1, -1, 1, -1, 1);
+        add(shop, 4003, 3, 3, 0, 1, -1, 1, -1, 1);
+        add(shop, 4004, 3, 4, 0, 1, -1, 1, -1, 1);
+        add(shop, 4005, 3, 5, 0, 1, -1, 1, -1, 1);
+        add(shop, 4102, 3, 2, 0, 1, -1, 1, -1, 1);
+        add(shop, 4103, 3, 3, 0, 1, -1, 1, -1, 1);
+        add(shop, 4104, 3, 112, -1, 1, -1, 1, -1, 4);
+        add(shop, 4105, 3, 113, -1, 1, -1, 1, -1, 4);
+        add(shop, 4202, 3, 100, -1, 1, -1, 1, -1, 4);
+        add(shop, 4203, 3, 101, -1, 1, -1, 1, -1, 4);
+        add(shop, 4204, 3, 102, -1, 1, -1, 1, -1, 4);
+        add(shop, 4205, 3, 103, -1, 1, -1, 1, -1, 4);
         SHOP = Collections.unmodifiableMap(shop);
         Map<Integer, Integer> sell = new HashMap<Integer, Integer>();
         sell.put(101, 3);

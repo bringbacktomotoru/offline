@@ -55,6 +55,46 @@ final class RoomCatalog {
         return false;
     }
 
+    static int firstPanelMissionId(int roomId) {
+        switch (roomId) {
+            case 1: return 101;
+            case 2: return 201;
+            case 3: return 301;
+            case 4: return 401;
+            case 5: return 501;
+            default: return -1;
+        }
+    }
+
+    /** Returns [furnitureId, x, y, angle] rows matching rooms.conf.sq init_furnitures. */
+    static int[][] initFurnitures(int roomId) {
+        switch (roomId) {
+            case 1:
+                return new int[][] {{8401, 0, 0, 0}, {1703, 0, 0, 0}};
+            case 2:
+                return new int[][] {{10201, 0, 0, 0}, {8009, 7, 5, 0}};
+            case 3:
+                return new int[][] {{907, 5, 5, 0}, {11201, 0, 0, 0}};
+            case 4:
+                return new int[][] {{9001, 0, 0, 0}};
+            case 5:
+                return new int[][] {
+                    {100004, 0, -5, 270}, {1713, 0, -5, 0}, {5702, 5, -9, 0},
+                    {5701, -10, 5, 270}, {5701, -10, 3, 270}
+                };
+            default:
+                return new int[0][0];
+        }
+    }
+
+    /** Maps IAP room IDs (100-103, 110-113) or catalog room IDs (1-5) to 1-5; -1 if unknown. */
+    static int resolveRoomId(int itemOrRoomId) {
+        if (itemOrRoomId >= 1 && itemOrRoomId <= 5) return itemOrRoomId;
+        if (itemOrRoomId >= 100 && itemOrRoomId <= 103) return itemOrRoomId - 98;
+        if (itemOrRoomId >= 110 && itemOrRoomId <= 113) return itemOrRoomId - 108;
+        return -1;
+    }
+
     static boolean isReleased(JSONObject userData, int roomId, int characterId) {
         int[] characters = ROOM_CHARACTERS.get(roomId);
         int[] gates = ROOM_GATES.get(roomId);

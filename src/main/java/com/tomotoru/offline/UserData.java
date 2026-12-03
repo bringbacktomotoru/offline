@@ -2,14 +2,22 @@ package com.tomotoru.offline;
 
 import java.nio.charset.Charset;
 import java.security.MessageDigest;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashSet;
 import java.util.Iterator;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
 /**
  * Player UserData model and exact ServerDataLoader flat-array serializer.
- * Mirrors tools/server/persistence/user_data.py field-by-field.
+ * Mirrors server/src/domain/userData.js and UserData.sk.sq field-by-field.
  */
 public final class UserData {
     public static final long EPOCH_201511 = 1446336000L;
@@ -18,7 +26,39 @@ public final class UserData {
     };
     private static final Charset UTF8 = Charset.forName("UTF-8");
 
+    private static final int[][] COSTUME_HEALTH_VALUES = {
+        {2, 3, 4, 10, 50, 100, 150, 200, 230, 250, 270, 290, 310, 340, 370, 410, 450, 500, 550, 600},
+        {10, 15, 20, 40, 70, 110, 160, 200, 230, 250, 270, 290, 310, 340, 370, 410, 450, 500, 550, 600}
+    };
+    // Derived from game/game/squirrel/project/conf/costume_exp.conf.sq
+    private static final int[][] COSTUME_EXP_TABLES = {
+        {2, 2, 3, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 12, 13},
+        {4, 4, 4, 5, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 12, 13}
+    };
+    private static final Set<Integer> COSTUME_EXP_TABLE_ZERO_IDS = Collections.unmodifiableSet(
+        new HashSet<Integer>(Arrays.asList(
+            109001, 108002, 111101, 101102, 108003, 106103, 101004, 102104, 112105, 108007, 109107
+        ))
+    );
+
     private UserData() {}
+
+    public static int maxCostumeHealth(int costumeId, int level) {
+        Integer tableVal = WorkCatalog.HEALTH_TABLES.get(costumeId);
+        int tableIdx = tableVal != null ? tableVal.intValue() : (COSTUME_EXP_TABLE_ZERO_IDS.contains(costumeId) ? 0 : 1);
+        int clamped = Math.max(1, Math.min(20, level));
+        return COSTUME_HEALTH_VALUES[tableIdx][clamped - 1];
+    }
+
+    public static int costumeMaxExp(int costumeId, int level) {
+        int tableId = COSTUME_EXP_TABLE_ZERO_IDS.contains(costumeId) ? 0 : 1;
+        int[] table = COSTUME_EXP_TABLES[tableId];
+        int idx = level - 1;
+        if (idx < 0 || idx >= table.length) {
+            return -1;
+        }
+        return table[idx];
+    }
 
     public static long gameServerTime() {
         long t = (System.currentTimeMillis() / 1000L) - EPOCH_201511;
@@ -39,7 +79,7 @@ public final class UserData {
         }
     }
 
-    private static JSONObject makeFurniture(int furnitureId, int uid, int roomId) throws JSONException {
+    public static JSONObject makeFurniture(int furnitureId, int uid, int roomId) throws JSONException {
         JSONObject f = new JSONObject();
         f.put("furniture_id", furnitureId);
         f.put("uid", uid);
@@ -56,7 +96,7 @@ public final class UserData {
         c.put("id", costumeId);
         c.put("exp", 0);
         c.put("level", 1);
-        c.put("health", 2);
+        c.put("health", maxCostumeHealth(costumeId, 1));
         c.put("pat_time", 0);
         c.put("pat_power", 3);
         c.put("pat_mood", 0);
@@ -122,7 +162,10 @@ public final class UserData {
         JSONObject re0 = new JSONObject();
         re0.put("uid", 1);
         re0.put("room_id", 1);
-        re0.put("layouts", new JSONArray());
+        JSONArray starterLayouts = new JSONArray();
+        starterLayouts.put(new JSONArray().put(1).put(0).put(0).put(0).put(0));
+        starterLayouts.put(new JSONArray().put(2).put(4).put(0).put(0).put(0));
+        re0.put("layouts", starterLayouts);
         re0.put("panel_mission_id", 101);
         re0.put("gmoney", startGmoney);
         roomEdits.put(re0);
@@ -192,6 +235,81 @@ public final class UserData {
         }
     }
 
+    static JSONArray parseIntArray(Object raw) {
+        if (raw instanceof JSONArray) {
+            return (JSONArray) raw;
+        }
+        if (raw instanceof String) {
+            String s = ((String) raw).trim();
+            if (s.startsWith("[")) {
+                try {
+                    return new JSONArray(s);
+                } catch (JSONException ignored) {
+                }
+            }
+        }
+        return new JSONArray();
+    }
+
+    static JSONObject normalizeProductObject(JSONObject src, int furnitureUid, int fallbackLevel)
+            throws JSONException {
+        JSONObject p = new JSONObject(src.toString());
+        p.put("uid", p.optInt("uid", furnitureUid));
+        int type = p.optInt("type", 1);
+        p.put("type", type);
+        p.put("id", p.optInt("id", 1));
+        p.put("state", p.optInt("state", 2));
+        p.put("costume_id_list", parseIntArray(p.opt("costume_id_list")));
+        p.put("reward_states", parseIntArray(p.opt("reward_states")));
+        p.put("room_index", p.optInt("room_index", -1));
+        p.put("has_motion_reward", p.optBoolean("has_motion_reward", false));
+        p.put("tapped_num", p.optInt("tapped_num", 0));
+        int poolTaps = p.has("pool_tap_num") ? p.optInt("pool_tap_num", 0) : p.optInt("pool_taps", 0);
+        p.put("pool_tap_num", poolTaps);
+        if (type == 2 && !p.has("level_expected")) {
+            p.put("level_expected", p.optInt("level", fallbackLevel));
+        }
+        return p;
+    }
+
+    public static boolean migrateLegacyState(JSONObject ud) throws JSONException {
+        boolean migrated = false;
+        JSONArray furnitures = ud.optJSONArray("furnitures");
+        if (furnitures != null) {
+            for (int i = 0; i < furnitures.length(); i++) {
+                JSONObject f = furnitures.optJSONObject(i);
+                if (f == null) continue;
+                JSONObject existing = f.optJSONObject("product");
+                if (existing != null && (existing.opt("costume_id_list") instanceof String
+                        || existing.opt("reward_states") instanceof String
+                        || (existing.optInt("type", 1) == 2 && !existing.has("level_expected")))) {
+                    f.put("product", normalizeProductObject(existing, f.optInt("uid", 0), f.optInt("level", 1)));
+                    migrated = true;
+                }
+            }
+        }
+        if (ud.has("production_list")) {
+            JSONArray legacyList = ud.optJSONArray("production_list");
+            if (legacyList != null && furnitures != null) {
+                for (int i = 0; i < legacyList.length(); i++) {
+                    JSONObject entry = legacyList.optJSONObject(i);
+                    if (entry == null) continue;
+                    int pUid = entry.optInt("uid", -1);
+                    for (int j = 0; j < furnitures.length(); j++) {
+                        JSONObject f = furnitures.optJSONObject(j);
+                        if (f != null && f.optInt("uid", -1) == pUid && f.optJSONObject("product") == null) {
+                            f.put("product", normalizeProductObject(entry, pUid, f.optInt("level", 1)));
+                            break;
+                        }
+                    }
+                }
+            }
+            ud.remove("production_list");
+            migrated = true;
+        }
+        return migrated;
+    }
+
     public static LoadResult loadOrCreateUser(JsonStore store, String uid, boolean debug)
             throws JSONException {
         JSONObject ud = store.load(uid);
@@ -199,6 +317,9 @@ public final class UserData {
             ud = createDefaultUser(uid, debug);
             store.save(uid, ud);
             return new LoadResult(ud, true);
+        }
+        if (migrateLegacyState(ud)) {
+            store.save(uid, ud);
         }
         return new LoadResult(ud, false);
     }
@@ -216,17 +337,53 @@ public final class UserData {
         out.put(ud.optLong("capture_hapiness_time", 0L));
 
         // 1. FurnitureData list
+        JSONArray legacyProds = ud.optJSONArray("production_list");
         JSONArray furnitures = ud.optJSONArray("furnitures");
         int fLen = furnitures != null ? furnitures.length() : 0;
         out.put(fLen);
         for (int i = 0; i < fLen; i++) {
             JSONObject f = furnitures.getJSONObject(i);
+            int fUid = f.optInt("uid", 1);
             out.put(f.optInt("furniture_id", 8401));
-            out.put(f.optInt("uid", 1));
+            out.put(fUid);
             out.put(f.optInt("exp", 0));
             out.put(f.optInt("level", 1));
             out.put(f.optInt("current_view_index", 0));
-            out.put(f.optInt("product_type", 0));
+            JSONObject product = f.optJSONObject("product");
+            if (product == null && legacyProds != null) {
+                for (int pIdx = 0; pIdx < legacyProds.length(); pIdx++) {
+                    JSONObject cand = legacyProds.optJSONObject(pIdx);
+                    if (cand != null && cand.optInt("uid", -1) == fUid) {
+                        product = cand;
+                        break;
+                    }
+                }
+            }
+            int pType = product != null ? product.optInt("type", 0) : 0;
+            if (product == null || pType <= 0) {
+                out.put(0);
+            } else {
+                JSONArray cosIds = parseIntArray(product.opt("costume_id_list"));
+                JSONArray rewardStates = parseIntArray(product.opt("reward_states"));
+                out.put(pType);
+                out.put(product.optInt("uid", fUid));
+                out.put(pType);
+                out.put(product.optInt("id", 1));
+                out.put(product.optLong("start_time", 0L));
+                out.put(product.optInt("product_time", -1));
+                out.put(product.optInt("state", 2));
+                out.put(cosIds.length());
+                for (int j = 0; j < cosIds.length(); j++) {
+                    out.put(cosIds.optInt(j));
+                }
+                out.put(product.optInt("room_index", -1));
+                out.put(product.optBoolean("has_motion_reward", false) ? 1 : 0);
+                out.put(rewardStates.length());
+                for (int j = 0; j < rewardStates.length(); j++) {
+                    out.put(rewardStates.optInt(j));
+                }
+                out.put(product.optInt("tapped_num", 0));
+            }
             int roomId = f.has("room_id") ? f.optInt("room_id", 1) : f.optInt("room_idx", 1);
             out.put(roomId);
         }
@@ -381,7 +538,19 @@ public final class UserData {
         }
 
         // 10. GachaData list
-        out.put(0);
+        JSONArray gachaData = ud.optJSONArray("gacha_data");
+        int gLen = gachaData != null ? gachaData.length() : 0;
+        out.put(gLen);
+        for (int i = 0; i < gLen; i++) {
+            JSONObject g = gachaData.optJSONObject(i);
+            if (g == null) g = new JSONObject();
+            out.put(g.optInt("gacha_version", 1));
+            out.put(g.optInt("id", 0));
+            out.put(g.optInt("count", 0));
+            out.put(g.optInt("limit_count", 0));
+            out.put(g.optLong("limit_last_time", -1L));
+            out.put(g.optLong("step_last_time", -1L));
+        }
 
         // 11. End tutorial IDs
         JSONArray endTuts = ud.optJSONArray("end_tutorial_ids");
@@ -391,8 +560,50 @@ public final class UserData {
             out.put(endTuts.optInt(i));
         }
 
-        // 12. CostumeRequestData list
-        out.put(0);
+        // 12. CostumeRequestData list (grouped by costume_id for UserData.sk.sq:1712-1721)
+        JSONArray costumeReqs = ud.optJSONArray("costume_requests");
+        Map<Integer, List<JSONObject>> reqGroups = new LinkedHashMap<Integer, List<JSONObject>>();
+        if (costumeReqs != null) {
+            for (int i = 0; i < costumeReqs.length(); i++) {
+                JSONObject req = costumeReqs.optJSONObject(i);
+                if (req != null) {
+                    int cid = req.optInt("costume_id", -1);
+                    List<JSONObject> list = reqGroups.get(cid);
+                    if (list == null) {
+                        list = new ArrayList<JSONObject>();
+                        reqGroups.put(cid, list);
+                    }
+                    list.add(req);
+                } else {
+                    JSONArray subArr = costumeReqs.optJSONArray(i);
+                    if (subArr != null && subArr.length() > 0) {
+                        for (int j = 0; j < subArr.length(); j++) {
+                            JSONObject sub = subArr.optJSONObject(j);
+                            if (sub == null) continue;
+                            int cid = sub.optInt("costume_id", -1);
+                            List<JSONObject> list = reqGroups.get(cid);
+                            if (list == null) {
+                                list = new ArrayList<JSONObject>();
+                                reqGroups.put(cid, list);
+                            }
+                            list.add(sub);
+                        }
+                    }
+                }
+            }
+        }
+        out.put(reqGroups.size());
+        for (List<JSONObject> group : reqGroups.values()) {
+            out.put(group.size());
+            for (JSONObject crd : group) {
+                out.put(crd.optInt("id", -1));
+                out.put(crd.optInt("costume_id", -1));
+                out.put(crd.optLong("start_time", -1L));
+                out.put(crd.optInt("target_id", -1));
+                out.put(crd.optInt("state", 1));
+                out.put(crd.optInt("event_index", -1));
+            }
+        }
 
         // 13. MailData list
         JSONArray mails = ud.optJSONArray("mails");
